@@ -72,6 +72,10 @@ Output: `profiles/<trajectory>/<timestamp>_<host>_<mode>/`
 **Per stage:** wall, CPU, cpu/wall (parallelism), traced calls, plus counters:
 - `io_read`: files read, bytes on disk, rows read, in-memory size of the loaded frames, OS-level
   logical and physical read bytes and syscalls (Linux/Windows; `n/a` on macOS).
+  The OS read counters are a **lower bound**: memory-mapped and multithreaded readers bypass them
+  (on Windows a full pandas 3.1 `read_csv` of the 2.3 GB house-price CSV adds only ~1.5 MB, while an
+  `nrows`-limited C-engine read is counted in full). On Windows "disk" equals "logical"
+  (cache hits are not separated). Use `bytes_on_disk`, `rows_read` and `in_memory_bytes` for workload size.
 - `train` / `predict` / `preprocess`: fit, predict and transform calls, rows processed, max feature
   count, RSS growth across the call (largest increase in resident memory).
 - `split`: splitters created, folds.

@@ -39,6 +39,10 @@ def _parse_steps(text: str | None) -> list[int]:
 
 
 def cmd_run(args) -> int:
+    return _run_one(args)[0]
+
+
+def _run_one(args) -> tuple[int, Path]:
     trajectory = load_trajectory(args.trajectory)
     opts = RunOptions(mode=args.mode, repeat=args.repeat, fingerprint_data=args.fingerprint_data,
                       deep=args.deep, no_hooks=args.no_hooks, threads=args.threads,
@@ -81,7 +85,42 @@ def cmd_run(args) -> int:
         out_dir = REPO_ROOT / "profiles" / trajectory.folder.name / f"{stamp}_{host}_{opts.mode}"
     report.write_reports(profile, out_dir)
     report.print_summary(profile, out_dir)
-    return 0 if profile["analysis"]["summary"]["failed"] == 0 else 1
+    return (0 if profile["analysis"]["summary"]["failed"] == 0 else 1), out_dir
+
+
+def discover_trajectories() -> list[Path]:
+    """Trajectory folders in the repo root that have a manifest and an input/ folder."""
+    return sorted(p for p in REPO_ROOT.iterdir()
+                  if (p / "trajectory.json").is_file() and (p / "input").is_dir())
+
+
+def cmd_suite(args) -> int:
+    """Profile every trajectory with data, one after another, then compare them."""
+    names = [n for n in (args.trajectories or "").split(",") if n]
+    folders = [REPO_ROOT / n for n in names] if names else discover_trajectories()
+    if not folders:
+        raise SystemExit("no trajectory folder with an input/ directory found")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    suite_dir = Path(args.out) if args.out else REPO_ROOT / "profiles" / f"suite_{stamp}"
+    print(f"[deai.profiling] suite: {', '.join(f.name for f in folders)} -> {suite_dir}", flush=True)
+    profiles, status = [], {}
+    for folder in folders:
+        run_args = build_parser().parse_args(
+            ["run", folder.name, "--repeat", str(args.repeat), "--out", str(suite_dir / folder.name)]
+            + (["--fingerprint-data"] if args.fingerprint_data else [])
+            + (["--threads", str(args.threads)] if args.threads else [])
+            + (["--quiet"] if args.quiet else []))
+        try:
+            rc, out_dir = _run_one(run_args)
+            profiles.append(str(out_dir / "profile.json"))
+            status[folder.name] = "ok" if rc == 0 else "pipeline failures"
+        except (Exception, SystemExit) as exc:  # one broken trajectory must not stop the suite
+            status[folder.name] = f"crashed: {exc}"
+            print(f"[deai.profiling] {folder.name} crashed: {exc}", file=sys.stderr, flush=True)
+    if profiles:
+        cmd_compare(argparse.Namespace(profiles=profiles, baseline=None, out=str(suite_dir / "compare.md")))
+    print(json.dumps(status, indent=1))
+    return 0 if all(v == "ok" for v in status.values()) else 1
 
 
 def cmd_analyze(args) -> int:
@@ -168,6 +207,15 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--quiet", action="store_true", help="do not echo pipeline output")
     run.add_argument("--fail-fast", action="store_true")
     run.set_defaults(func=cmd_run)
+
+    suite = sub.add_parser("suite", help="profile all trajectories that have data, then compare")
+    suite.add_argument("--trajectories", help="comma-separated folders (default: all with input/)")
+    suite.add_argument("--repeat", type=int, default=1)
+    suite.add_argument("--fingerprint-data", action="store_true")
+    suite.add_argument("--threads", type=int)
+    suite.add_argument("--quiet", action="store_true")
+    suite.add_argument("--out", help="output directory (default profiles/suite_<timestamp>)")
+    suite.set_defaults(func=cmd_suite)
 
     an = sub.add_parser("analyze", help="re-analyze an existing profile.json")
     an.add_argument("profile")

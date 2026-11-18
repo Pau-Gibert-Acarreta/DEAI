@@ -32,7 +32,7 @@ class RunOptions:
     deep: bool = False
     no_hooks: bool = False
     threads: int | None = None
-    sample_interval: float = 0.05
+    sample_interval: float = 0.2
     quiet: bool = False
     fail_fast: bool = False
     pipelines: list[str] = field(default_factory=list)  # glob patterns on pipeline ids
@@ -40,7 +40,16 @@ class RunOptions:
 
 
 class ProcessMonitor(threading.Thread):
-    """Samples RSS, CPU, I/O and threads of a process *tree* (n_jobs workers included)."""
+    """Samples RSS, CPU, I/O and threads of a process *tree* (n_jobs workers included).
+
+    On Windows ``children()`` and ``num_threads()`` each cost ~16 ms of CPU
+    (they enumerate every process/thread on the machine), so both run only
+    every ``CHILD_REFRESH_S``; the cheap counters (RSS, CPU, I/O) of the known
+    processes are sampled every ``interval``. The monitor's own CPU time is
+    reported as ``monitor_cpu_s``.
+    """
+
+    CHILD_REFRESH_S = 2.0
 
     def __init__(self, pid: int, interval: float):
         super().__init__(daemon=True)
@@ -52,25 +61,45 @@ class ProcessMonitor(threading.Thread):
         self.samples = 0
         self.cpu: dict[int, float] = {}
         self.io: dict[int, tuple] = {}
+        self.monitor_cpu = 0.0
 
     def run(self):
         if psutil is None:
             return
+        cpu0 = time.thread_time()
+        try:
+            self._loop()
+        finally:
+            self.monitor_cpu = time.thread_time() - cpu0
+
+    def _loop(self):
         try:
             root = psutil.Process(self.pid)
         except psutil.Error:
             return
+        procs, next_refresh = [root], 0.0
         while not self.stop_event.is_set():
-            try:
-                procs = [root] + root.children(recursive=True)
-            except psutil.Error:
+            now = time.monotonic()
+            if now >= next_refresh:
+                try:
+                    procs = [root] + root.children(recursive=True)
+                except psutil.Error:
+                    break
+                next_refresh = now + self.CHILD_REFRESH_S
+                threads = 0
+                for p in procs:
+                    try:
+                        threads += p.num_threads()
+                    except psutil.Error:
+                        pass
+                self.max_threads = max(self.max_threads, threads)
+            elif not root.is_running():
                 break
-            rss = threads = 0
+            rss = 0
             for p in procs:
                 try:
                     with p.oneshot():
                         rss += p.memory_info().rss
-                        threads += p.num_threads()
                         ct = p.cpu_times()
                         self.cpu[p.pid] = ct.user + ct.system
                         try:
@@ -83,7 +112,6 @@ class ProcessMonitor(threading.Thread):
                 except psutil.Error:
                     continue
             self.peak_tree_rss = max(self.peak_tree_rss, rss)
-            self.max_threads = max(self.max_threads, threads)
             self.max_processes = max(self.max_processes, len(procs))
             self.samples += 1
             self.stop_event.wait(self.interval)
@@ -98,6 +126,7 @@ class ProcessMonitor(threading.Thread):
             "logical_read_bytes": io[0], "disk_read_bytes": io[1], "logical_write_bytes": io[2],
             "read_syscalls": io[3], "write_syscalls": io[4],
             "monitor_samples": self.samples,
+            "monitor_cpu_s": self.monitor_cpu,
         }
 
 

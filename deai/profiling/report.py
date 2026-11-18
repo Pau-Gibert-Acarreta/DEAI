@@ -143,7 +143,7 @@ def render_markdown(profile: dict) -> str:
         ["files read / bytes on disk", f"{io.get('files_read', 0):.0f} / {_mb(io.get('bytes_on_disk'))}"],
         ["rows read / in-memory size of loaded frames",
          f"{io.get('rows_read', 0):,.0f} / {_mb(io.get('in_memory_bytes'))}"],
-        ["OS-level reads during I/O (logical / physical disk)",
+        ["OS read counters during I/O, lower bound (logical / disk)",
          f"{_mb(io.get('logical_read_bytes'))} / {_mb(io.get('disk_read_bytes'))}"],
         ["fit calls (train) / rows fitted", f"{tr.get('fit_calls', 0):.0f} / {tr.get('fit_rows', 0):,.0f}"],
         ["max features seen by a model", f"{tr.get('fit_max_features', 0):.0f}"],
