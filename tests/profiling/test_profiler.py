@@ -125,3 +125,46 @@ def test_inprocess_mode_saves_imports(toy_trajectory):
 def test_lpt_makespan():
     assert analysis.lpt_makespan([4, 3, 3, 2], 2) == 6
     assert analysis.lpt_makespan([5, 1], 8) == 5
+
+
+def test_score_parity_with_uninstrumented_run(toy_trajectory, subprocess_profile):
+    """Instrumentation must never change results: compare with a plain `python pipeline.py`."""
+    import subprocess
+    import sys
+
+    from deai.common.trajectory import parse_score
+
+    for p in subprocess_profile:
+        out = subprocess.run([sys.executable, p["file"]], cwd=toy_trajectory.folder, check=True,
+                             capture_output=True, text=True, encoding="utf-8").stdout
+        plain = [s for s in map(parse_score, out.splitlines()) if s is not None]
+        assert plain == [p["score"]], p["pipeline_id"]
+
+
+def test_quality_detects_broken_parity():
+    base = {"pipelines": [{"pipeline_id": "a", "score": 0.8}, {"pipeline_id": "b", "score": 0.7}],
+            "quality": {"best_score": 0.8, "ranking": ["a", "b"]}}
+    ok = [{"pipeline_id": "a", "score": 0.8, "status": "ok"},
+          {"pipeline_id": "b", "score": 0.7, "status": "ok"}]
+    q = analysis.quality(ok, True, base, 1e-9)
+    assert q["best_score_within_tolerance"] and q["ranking_preserved"]
+    q = analysis.quality([dict(ok[0], score=0.6), ok[1]], True, base, 1e-9)
+    assert not q["ranking_preserved"] and q["pipelines_outside_tolerance"] == ["a"]
+    assert not q["best_score_within_tolerance"]
+
+
+def test_wrappers_reraise_and_keep_stack_clean():
+    from deai.profiling import hooks
+    from deai.profiling import stages as S
+
+    tracer, old = hooks.Tracer(sys_metrics=False), hooks.TRACER
+    hooks.TRACER, tracer.active = tracer, True
+    try:
+        def boom():
+            raise KeyError("x")
+
+        with pytest.raises(KeyError):
+            hooks.wrap_plain(boom, S.TRAIN, "boom")()
+        assert tracer.stack == [] and tracer.stage_calls[S.TRAIN] == 1
+    finally:
+        hooks.TRACER = old
