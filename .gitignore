@@ -16,3 +16,7 @@ wheels/
 **/catboost_info/
 nyc_housing_students/input
 nyc_taxi_students/input
+
+# deai profiler raw output (curated summaries go to docs/reports/)
+profiles/
+.pytest_cache/
