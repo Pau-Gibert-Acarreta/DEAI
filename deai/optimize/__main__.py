@@ -1,0 +1,309 @@
+"""Run a trajectory with workload-selected optimizations and compare it with a baseline.
+
+    uv run python -m deai.optimize plan nyc_taxi_students --baseline profiles/.../profile.json
+    uv run python -m deai.optimize run  nyc_taxi_students --baseline profiles/.../profile.json
+    uv run python -m deai.optimize run  spaceship_titanic_students --config baseline   # same harness, no optimizations
+    uv run python -m deai.optimize run  spaceship_titanic_students --only warm,parallel  # ablation
+
+Options for ablations: ``--only a,b`` (exactly these), ``--enable`` / ``--disable`` (adjust the
+automatic plan), ``--workers`` / ``--threads``. Option names: R1 R2 R3 R4 R6 R7 cache warm parallel.
+
+Keep the imports at module level light: worker processes are spawned and re-import this module.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import shutil
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _split(text):
+    return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
+def _load_baseline(path):
+    if not path:
+        return None
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "pipelines" in data and isinstance(data["pipelines"], list) and data["pipelines"] and "ops" in data["pipelines"][0]:
+        return data  # deai.profiling profile.json
+    if "results" in data:  # results.json of a previous `deai.optimize run`
+        return {"pipelines": [{"pipeline_id": r["pipeline_id"], "wall_s": r["wall_s"], "score": r["score"],
+                               "ops": [], "stage_wall_s": {}, "process": {"peak_tree_rss_bytes": r.get("peak_rss_bytes")}}
+                              for r in data["results"]], "analysis": {}, "_from_run": True,
+                "_total_wall_s": data["summary"]["total_wall_s"], "_selection": [r["pipeline_id"] for r in data["results"]]}
+    raise SystemExit(f"unrecognized baseline file: {path}")
+
+
+def build_plan(args, trajectory, baseline):
+    from deai.codeopt.analyzer import Plan, plan_trajectory
+
+    if args.config == "baseline":
+        return Plan(trajectory=trajectory.folder.name, reasons={"config": "baseline: no optimizations, "
+                                                                "one fresh process per pipeline"})
+    profile = _load_baseline(args.profile) if getattr(args, "profile", None) else None
+    if profile is None and baseline and not baseline.get("_from_run"):
+        profile = baseline
+    if profile is not None and profile.get("_from_run"):
+        raise SystemExit("--profile needs a deai.profiling profile.json (per-operation times)")
+    only = set(_split(args.only)) if args.only else None
+    if args.config == "all":
+        only = {"R1", "R2", "R3", "R4", "R6", "cache", "warm", "parallel"}
+    return plan_trajectory(trajectory, profile, enable=_split(args.enable), disable=_split(args.disable),
+                           only=only, workers=args.workers, threads=args.threads)
+
+
+def cmd_plan(args) -> int:
+    from deai.common.trajectory import load_trajectory
+
+    trajectory = load_trajectory(REPO_ROOT / args.trajectory)
+    plan = build_plan(args, trajectory, _load_baseline(args.baseline))
+    print(json.dumps(plan.to_json(), indent=1, default=str))
+    return 0
+
+
+def cmd_run(args) -> int:
+    from deai.codeopt.analyzer import save_plan
+    from deai.codeopt.rewrite import rewrite_trajectory
+    from deai.common.trajectory import load_trajectory
+    from deai.orchestration import cache as read_cache
+    from deai.orchestration.scheduler import Job, Scheduler, idle_fraction
+
+    t_start = time.perf_counter()
+    trajectory = load_trajectory(REPO_ROOT / args.trajectory)
+    baseline = _load_baseline(args.baseline)
+    args._baseline_total = (baseline or {}).get("_total_wall_s")
+    args._baseline_selection = (baseline or {}).get("_selection")
+    plan = build_plan(args, trajectory, baseline)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    tag = args.config if args.config != "auto" else "auto"
+    out = (Path(args.out) if args.out else REPO_ROOT / "runs" / trajectory.folder.name / f"{stamp}_{tag}").resolve()
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+    save_plan(plan, out / "plan.json")
+
+    manifest = rewrite_trajectory(trajectory, out / "code", plan.rules)
+    t_prepared = time.perf_counter()
+
+    cache_dir = Path(args.cache_dir) if args.cache_dir else REPO_ROOT / ".deai_cache" / trajectory.folder.name
+    if cache_dir.exists() and not args.keep_cache:
+        shutil.rmtree(cache_dir, ignore_errors=True)  # fair runs start cold
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    patches = {"state_dir": str(cache_dir), "forest_threads": plan.forest_threads, "polars": plan.polars}
+    if plan.cache:
+        patches["cache"] = {"dir": str(cache_dir), "budget_bytes": read_cache.default_budget(cache_dir),
+                            "min_hits": args.cache_min_hits, "min_seconds": args.cache_min_seconds}
+    worker_config = {"repo_root": str(REPO_ROOT), "trajectory_folder": str(trajectory.folder),
+                     "code_dirs": [str(out / "code")], "preimport": plan.preimport if plan.warm else [],
+                     "thread_caps": plan.threads, "patches": patches,
+                     "max_jobs": args.max_jobs if plan.warm else 1, "max_rss_mb": args.max_rss_mb}
+
+    base_by_id = {p["pipeline_id"]: p for p in (baseline or {}).get("pipelines", [])}
+    selected = set(_split(args.pipelines)) if args.pipelines else None
+    steps_filter = {int(s) for s in _split(args.steps)} if args.steps else None
+    steps = []
+    for step, refs in sorted(trajectory.pipelines_by_step().items()):
+        if steps_filter and step not in steps_filter:
+            continue
+        jobs = []
+        for ref in refs:
+            if selected and ref.pipeline_id not in selected:
+                continue
+            info = manifest["pipelines"][ref.pipeline_id]
+            base = base_by_id.get(ref.pipeline_id, {})
+            jobs.append(Job(ref.pipeline_id, ref.step, info["script"], info["original"],
+                            str(out / "logs" / f"{ref.pipeline_id}.log"), base.get("wall_s"),
+                            (base.get("process") or {}).get("peak_tree_rss_bytes")))
+        if jobs:
+            steps.append(jobs)
+
+    def show(r):
+        b = base_by_id.get(r["pipeline_id"], {})
+        same = "" if b.get("score") is None or r["score"] is None else (
+            "  score=baseline" if abs(r["score"] - b["score"]) <= args.tolerance else "  SCORE DIFFERS")
+        print(f"[deai.optimize] {r['pipeline_id']:<16} {r['status']:<7} {r['wall_s']:8.1f}s"
+              + (f" (baseline {b['wall_s']:.1f}s)" if b.get("wall_s") else "") + same, flush=True)
+
+    print(f"[deai.optimize] {trajectory.folder.name}: {', '.join(plan.enabled) or 'no optimizations'} | "
+          f"{plan.workers} worker(s) x {plan.threads or 'default'} threads -> {out}", flush=True)
+    scheduler = Scheduler(worker_config, plan.workers)
+    results = scheduler.run_steps(steps, on_result=show)
+
+    # ---- validation + rollback: a pipeline whose score changed is re-run unoptimized
+    rollbacks = []
+    if baseline and not args.no_rollback:
+        bad = [r for r in results if r["status"] == "ok" and base_by_id.get(r["pipeline_id"], {}).get("score")
+               is not None and abs(r["score"] - base_by_id[r["pipeline_id"]]["score"]) > args.tolerance]
+        bad += [r for r in results if r["status"] != "ok"]
+        if bad:
+            safe = dict(worker_config, preimport=[], thread_caps=None, max_jobs=1,
+                        patches={"state_dir": str(cache_dir), "forest_threads": 0, "polars": False})
+            redo = [[Job(r["pipeline_id"], r["step"], manifest["pipelines"][r["pipeline_id"]]["original"],
+                         manifest["pipelines"][r["pipeline_id"]]["original"],
+                         str(out / "logs" / f"{r['pipeline_id']}.rollback.log"))] for r in bad]
+            print(f"[deai.optimize] rollback: re-running {len(bad)} pipeline(s) without optimizations", flush=True)
+            fixed = {r["pipeline_id"]: r for r in Scheduler(safe, 1).run_steps(redo, on_result=show)}
+            for r in results:
+                if r["pipeline_id"] in fixed:
+                    rollbacks.append({"pipeline_id": r["pipeline_id"], "optimized_score": r["score"],
+                                      "optimized_status": r["status"], "error": r.get("error")})
+                    f = fixed[r["pipeline_id"]]
+                    r.update(score=f["score"], status=f["status"], rolled_back=True,
+                             rollback_wall_s=f["wall_s"])
+    t_end = time.perf_counter()
+
+    order = {ref.pipeline_id: i for i, ref in enumerate(trajectory.pipelines())}
+    results.sort(key=lambda r: order[r["pipeline_id"]])
+    summary = summarize(trajectory, plan, manifest, results, base_by_id, scheduler, rollbacks,
+                        t_start, t_prepared, t_end, args, idle_fraction, read_cache_usage=_disk(cache_dir))
+    payload = {"meta": {"trajectory": trajectory.folder.name, "config": args.config, "command": sys.argv,
+                        "created": stamp, "baseline": args.baseline},
+               "plan": plan.to_json(), "summary": summary, "results": results,
+               "timeline": scheduler.timeline, "worker_setup": scheduler.setup_infos,
+               "rewrites": {k: v["applied"] for k, v in manifest["pipelines"].items()}, "rollbacks": rollbacks}
+    (out / "results.json").write_text(json.dumps(payload, indent=1, default=str), encoding="utf-8")
+    write_reports(out, payload)
+    print((out / "summary.md").read_text(encoding="utf-8"))
+    return 0 if all(r["status"] == "ok" for r in results) else 1
+
+
+def _disk(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.glob("*.arrow")) if path.exists() else 0
+
+
+def summarize(trajectory, plan, manifest, results, base_by_id, scheduler, rollbacks, t_start, t_prepared,
+              t_end, args, idle_fraction, read_cache_usage):
+    total = t_end - t_start
+    cache_hits = sum(r.get("counters", {}).get("cache", {}).get("hits", 0) for r in results)
+    cache_miss = sum(r.get("counters", {}).get("cache", {}).get("misses", 0) for r in results)
+    base_ids = [r["pipeline_id"] for r in results if r["pipeline_id"] in base_by_id]
+    base_total = sum(base_by_id[i]["wall_s"] for i in base_ids) if base_ids else None
+    if base_total and args._baseline_total and set(base_ids) == set(args._baseline_selection or []):
+        base_total = args._baseline_total  # baseline run: its end-to-end wall time, same harness
+    scored = [r for r in results if r["pipeline_id"] in base_by_id and r["score"] is not None
+              and base_by_id[r["pipeline_id"]].get("score") is not None]
+    parity = all(abs(r["score"] - base_by_id[r["pipeline_id"]]["score"]) <= args.tolerance for r in scored) \
+        if scored else None
+    maximize = trajectory.maximize
+
+    def best(pairs):
+        vals = [s for s in pairs if s is not None]
+        return (max(vals) if maximize else min(vals)) if vals else None
+
+    def ranking(scores):
+        return [pid for pid, _ in sorted(scores, key=lambda x: (-x[1] if maximize else x[1], x[0]))]
+
+    ranking_ok = None
+    if scored:
+        ranking_ok = ranking([(r["pipeline_id"], r["score"]) for r in scored]) == ranking(
+            [(r["pipeline_id"], base_by_id[r["pipeline_id"]]["score"]) for r in scored])
+    overhead = (t_prepared - t_start) + sum(r.get("rollback_wall_s", 0) for r in results)
+    return {
+        "total_wall_s": total,
+        "pipelines": len(results),
+        "failed": sum(1 for r in results if r["status"] != "ok"),
+        "baseline_total_wall_s": base_total,
+        "speedup": (base_total / total) if base_total else None,
+        "best_score": best([r["score"] for r in results]),
+        "baseline_best_score": best([base_by_id[i].get("score") for i in base_ids]) if base_ids else None,
+        "score_parity": parity,
+        "ranking_preserved": ranking_ok,
+        "peak_rss_bytes": scheduler.peak_total_rss,
+        "worker_idle_fraction": idle_fraction(scheduler.timeline, plan.workers),
+        "cache_hit_ratio": cache_hits / (cache_hits + cache_miss) if cache_hits + cache_miss else None,
+        "cache_disk_bytes": read_cache_usage,
+        "optimizer_overhead_s": overhead,
+        "optimizer_overhead_fraction": overhead / total if total else None,
+        "rollbacks": len(rollbacks),
+        "rules_applied": {rid: sum(v["applied"].get(rid, 0) for v in manifest["pipelines"].values())
+                          for rid in plan.rules},
+    }
+
+
+def write_reports(out: Path, payload: dict) -> None:
+    s, plan = payload["summary"], payload["plan"]
+    fields = ["pipeline_id", "step", "status", "score", "wall_s", "worker", "start_s", "end_s", "peak_rss_bytes",
+              "rolled_back", "error"]
+    with open(out / "pipelines.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(payload["results"])
+
+    def f(v, fmt="{:.2f}"):
+        return "n/a" if v is None else fmt.format(v)
+
+    lines = [f"# Optimized run: {payload['meta']['trajectory']} ({payload['meta']['config']})", "",
+             f"- Enabled: {', '.join(plan['enabled']) or 'none'}; {plan['workers']} worker(s) x "
+             f"{plan['threads'] or 'default'} threads; forest threads {plan['forest_threads'] or 'off'}",
+             f"- Total wall time: **{s['total_wall_s']:.1f} s**"
+             + (f" vs baseline {s['baseline_total_wall_s']:.1f} s -> **speedup {s['speedup']:.2f}x**"
+                if s.get("speedup") else ""),
+             f"- Best score {f(s['best_score'], '{:.6g}')} (baseline {f(s['baseline_best_score'], '{:.6g}')}); "
+             f"per-pipeline score parity: {s['score_parity']}; ranking preserved: {s['ranking_preserved']}; "
+             f"rollbacks: {s['rollbacks']}",
+             f"- Peak RAM (all workers): {s['peak_rss_bytes'] / 1e9:.2f} GB; worker idle fraction "
+             f"{f(s['worker_idle_fraction'], '{:.1%}')}; cache hit ratio {f(s['cache_hit_ratio'], '{:.1%}')} "
+             f"({s['cache_disk_bytes'] / 1e6:.0f} MB on disk)",
+             f"- Optimizer overhead {s['optimizer_overhead_s']:.1f} s ({f(s['optimizer_overhead_fraction'], '{:.1%}')}); "
+             f"rewrites applied: {s['rules_applied']}", "",
+             "## Decisions", ""] + [f"- **{k}**: {v}" for k, v in plan["reasons"].items()] + [
+             "", "## Pipelines (trajectory order)", "",
+             "| pipeline | step | status | wall s | worker | score | rolled back |", "|---|---|---|---|---|---|---|"]
+    for r in payload["results"]:
+        lines.append(f"| {r['pipeline_id']} | {r['step']} | {r['status']} | {r['wall_s']:.1f} | {r.get('worker')} | "
+                     f"{f(r['score'], '{:.6g}')} | {'yes' if r.get('rolled_back') else ''} |")
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="python -m deai.optimize", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, func in (("plan", cmd_plan), ("run", cmd_run)):
+        p = sub.add_parser(name)
+        p.add_argument("trajectory")
+        p.add_argument("--baseline", help="scores/times to compare with: profile.json or results.json of a "
+                                          "`--config baseline` run (fairest: same harness, same session)")
+        p.add_argument("--profile", help="profile.json used by the planner (default: --baseline if it is one)")
+        p.add_argument("--config", choices=("auto", "baseline", "all"), default="auto")
+        p.add_argument("--only", help="exactly these options, e.g. 'R1,parallel'")
+        p.add_argument("--enable", help="add options to the automatic plan, e.g. 'R7'")
+        p.add_argument("--disable", help="remove options from the automatic plan")
+        p.add_argument("--workers", type=int)
+        p.add_argument("--threads", type=int)
+        p.set_defaults(func=func)
+        if name == "run":
+            p.add_argument("--steps", help="e.g. '1,2'")
+            p.add_argument("--pipelines", help="comma-separated pipeline ids")
+            p.add_argument("--out")
+            p.add_argument("--tolerance", type=float, default=1e-9)
+            p.add_argument("--no-rollback", action="store_true")
+            p.add_argument("--cache-dir")
+            p.add_argument("--keep-cache", action="store_true", help="reuse the cache of a previous run (unfair)")
+            p.add_argument("--cache-min-hits", type=int, default=2)
+            p.add_argument("--cache-min-seconds", type=float, default=0.5)
+            p.add_argument("--max-jobs", type=int, default=25, help="warm worker recycles after N pipelines")
+            p.add_argument("--max-rss-mb", type=float, default=3000, help="warm worker recycles above this RSS")
+            p.add_argument("--env", action="append", metavar="KEY=VALUE", help="workload variable, e.g. TAXI_READ_ROWS=300000")
+    return parser
+
+
+def main(argv=None) -> int:
+    import os
+
+    args = build_parser().parse_args(argv)
+    for pair in getattr(args, "env", None) or []:
+        key, _, value = pair.partition("=")
+        os.environ[key] = value
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
