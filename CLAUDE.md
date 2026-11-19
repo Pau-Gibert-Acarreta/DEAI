@@ -17,6 +17,7 @@ deai/                             # our system, run as `python -m deai.<module>`
   codeopt/         Pau     — AST analysis/rewriting, Pandas→Polars/DuckDB, vectorization, threads
   orchestration/   Samar   — DAG analysis, cross-pipeline caching/reuse, parallel scheduling
   evaluation/      Doga    — evaluation protocol, baselines, score parity, speedup harness
+  optimize/        shared  — end-to-end CLI: plan (codeopt.analyzer) → rewrite → run (orchestration) → validate
 trajectory_hunt/   Doga    — scripts to generate/convert new trajectories (not imported by deai)
 tests/<area>/                     # pytest, mirrors deai/<area>
 docs/                             # PROFILING.md, curated reports in docs/reports/
@@ -45,7 +46,11 @@ uv run python -m deai.profiling run nyc_taxi_students --repeat 3 --fingerprint-d
 uv run python -m deai.profiling suite --fingerprint-data --quiet --env TAXI_READ_ROWS=300000  # baseline run (docs/RUN_PROFILER.md)
 uv run python -m deai.profiling static house_price_students        # AST overlap only, no data needed
 uv run python -m deai.profiling compare profiles/*/*/profile.json --out docs/reports/compare.md
+uv run python -m deai.optimize run <traj> --config baseline --out runs/<traj>/eval_baseline   # fair baseline
+uv run python -m deai.optimize run <traj> --profile <profile.json> --baseline runs/<traj>/eval_baseline/results.json
 ```
+Optimizer details (options R1–R7, cache, warm, parallel; ablation flags): `docs/OPTIMIZER.md`.
+Generated code, logs and results go to `runs/` and the read cache to `.deai_cache/` (both gitignored).
 Data: see README.md (Kaggle / tubCloud downloads into `<trajectory>/input/`, gitignored).
 Workload size knobs: `NYC_SAMPLE_FRACTION`, `TAXI_READ_ROWS`, `TAXI_SAMPLE_FRACTION` (recorded in profiles).
 
