@@ -17,6 +17,7 @@ dependencies = [
     "fsspec>=2026.9.0",
     "skrub>=0.11.0,<0.12",
     "psutil>=6.0",
+    "polars>=2.1.0",
 ]
 
 [dependency-groups]
