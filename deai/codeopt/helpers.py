@@ -1,0 +1,201 @@
+"""Runtime functions that rewritten pipelines call (``import deai.codeopt.helpers as _deai_opt``).
+
+Every helper has the **same result** as the code it replaces (same values, dtypes, index, column
+names) and falls back to the original pandas call whenever its fast path's preconditions do not
+hold. The AST rules in :mod:`deai.codeopt.rules` only swap call sites; all semantic care lives
+here, so it can be unit-tested in isolation.
+
+Statistics about fast-path use are kept in :data:`STATS` and reported by the worker.
+"""
+
+from __future__ import annotations
+
+import collections
+import os
+
+STATS: collections.Counter = collections.Counter()
+
+# Below this many rows the vectorized map is not worth the factorize overhead.
+MAP_FAST_MIN_ROWS = 10_000
+
+
+def _pd():
+    import pandas as pd  # imported lazily: helpers must not import pandas at rewrite time
+
+    return pd
+
+
+# --------------------------------------------------------------------------------------------
+# R2: fused read + sample (parquet)
+# --------------------------------------------------------------------------------------------
+
+def _sample_positions(n_rows: int, n, frac, random_state):
+    """Positions ``DataFrame.sample(n=, frac=, random_state=)`` would take (no weights/replace)."""
+    from pandas.core import common, sample
+
+    rs = common.random_state(random_state)
+    size = sample.process_sampling_size(n, frac, False)
+    if size is None:
+        size = round(frac * n_rows)
+    return sample.sample(n_rows, size, False, None, rs)
+
+
+def read_parquet_sample(path, *args, sample=None, **kwargs):
+    """``pd.read_parquet(path, *args, **kwargs).sample(**sample)`` without converting unsampled rows.
+
+    Reads the Arrow table, takes the sampled positions in Arrow and converts only those rows to
+    pandas. Falls back to the original two calls when anything unusual is involved.
+    """
+    pd = _pd()
+    sample = dict(sample or {})
+    simple_sample = set(sample) <= {"n", "frac", "random_state"} and (
+        sample.get("random_state") is None or isinstance(sample.get("random_state"), int))
+    simple_read = not args and set(kwargs) <= {"columns", "engine"} and kwargs.get("engine", "pyarrow") in (
+        "pyarrow", "auto")
+    reader = _cached_or(pd.read_parquet)
+    if not (simple_sample and simple_read and isinstance(path, (str, os.PathLike))):
+        STATS["read_parquet_sample.fallback"] += 1
+        return reader(path, *args, **kwargs).sample(**sample)
+
+    from deai.orchestration import cache as read_cache
+
+    key_extra = {"sample": sample}
+    cached = read_cache.lookup("read_parquet_sample", path, kwargs, key_extra)
+    if cached is not None:
+        return cached
+    import time
+
+    t0 = time.perf_counter()
+    import pyarrow.parquet as pq
+
+    try:
+        table = pq.read_table(path, columns=kwargs.get("columns"))
+        meta = (table.schema.pandas_metadata or {}).get("index_columns") or []
+        if any(not isinstance(c, dict) or c.get("kind") != "range" for c in meta):
+            raise ValueError("stored index")  # let pandas handle it
+        positions = _sample_positions(table.num_rows, sample.get("n"), sample.get("frac"),
+                                      sample.get("random_state"))
+        result = _null_consistent(_take_chunked(table, positions).to_pandas(), table)
+    except Exception:  # noqa: BLE001 - e.g. Arrow offset overflow on huge string columns
+        STATS["read_parquet_sample.fallback"] += 1
+        return reader(path, **kwargs).sample(**sample)
+    result.index = pd.Index(positions.astype("int64"))
+    if meta:  # RangeIndex metadata: pandas would have used start/step labels
+        rng = meta[0]
+        result.index = pd.Index(rng["start"] + positions.astype("int64") * rng["step"], name=rng.get("name"))
+    STATS["read_parquet_sample.fast"] += 1
+    read_cache.store("read_parquet_sample", path, kwargs, key_extra, result, time.perf_counter() - t0)
+    return result
+
+
+def _take_chunked(table, positions):
+    """``table.take(positions)`` without concatenating the full table first.
+
+    Arrow's take on a chunked table concatenates all chunks, which overflows 32-bit string offsets
+    for columns above 2 GB. Taking from each record batch first only concatenates the sample.
+    """
+    import numpy as np
+    import pyarrow as pa
+
+    order = np.argsort(positions, kind="stable")
+    sorted_pos = positions[order]
+    pieces, start = [], 0
+    for batch in table.to_batches():
+        end = start + batch.num_rows
+        lo, hi = np.searchsorted(sorted_pos, [start, end])
+        if hi > lo:
+            pieces.append(batch.take(pa.array(sorted_pos[lo:hi] - start)))
+        start = end
+    picked = pa.Table.from_batches(pieces, schema=table.schema) if pieces else table.slice(0, 0)
+    inverse = np.empty_like(order)
+    inverse[order] = np.arange(len(order))
+    return picked.take(pa.array(inverse))
+
+
+def _null_consistent(frame, full_table):
+    """Apply pandas' null-dependent dtypes as if the *full* table had been converted.
+
+    ``to_pandas`` turns an integer column into float64 (bool into object) only if that column has
+    nulls. The sample may contain none even though the full column does.
+    """
+    import pyarrow.types as pat
+
+    for name in full_table.column_names:
+        col = full_table.column(name)
+        if col.null_count == 0 or name not in frame.columns:
+            continue
+        if pat.is_integer(col.type) and frame[name].dtype.kind in "iu":
+            frame[name] = frame[name].astype("float64")
+        elif pat.is_boolean(col.type) and frame[name].dtype.kind == "b":
+            frame[name] = frame[name].astype(object)
+    return frame
+
+
+def _cached_or(func):
+    """The (possibly cache-patched) pandas reader; patches are installed on the pandas module."""
+    return func
+
+
+# --------------------------------------------------------------------------------------------
+# R4: dict map through factorize
+# --------------------------------------------------------------------------------------------
+
+def map_values(obj, mapping, *args, **kwargs):
+    """``obj.map(mapping)``. Series + plain dict + many rows: factorize, map the uniques, gather.
+
+    Identical to ``Series.map(dict)`` because every output value comes from mapping a unique key
+    exactly as pandas would (including NaN keys, kept as their own unique).
+    """
+    pd = _pd()
+    if (args or kwargs or type(mapping) is not dict or not isinstance(obj, pd.Series)
+            or len(obj) < MAP_FAST_MIN_ROWS or isinstance(obj.dtype, pd.CategoricalDtype)):
+        return obj.map(mapping, *args, **kwargs)
+    codes, uniques = pd.factorize(obj, use_na_sentinel=False)
+    if len(uniques) * 4 > len(obj):  # mostly unique keys: nothing to gain
+        STATS["map.fallback"] += 1
+        return obj.map(mapping)
+    mapped = pd.Series(uniques).map(mapping)
+    result = pd.Series(mapped.take(codes).to_numpy(), index=obj.index, name=obj.name, dtype=mapped.dtype)
+    STATS["map.fast"] += 1
+    return result
+
+
+# --------------------------------------------------------------------------------------------
+# R7: pandas readers backed by Polars (experimental, validated)
+# --------------------------------------------------------------------------------------------
+
+_CSV_KW = {"usecols": "columns", "nrows": "n_rows", "sep": "separator", "delimiter": "separator"}
+
+
+def polars_read_csv(path, **kwargs):
+    """``pd.read_csv`` implemented with ``polars.read_csv(...).to_pandas()`` for simple calls.
+
+    Returns ``None`` when the call uses options Polars cannot reproduce; the caller then uses pandas.
+    """
+    if not isinstance(path, (str, os.PathLike)) or set(kwargs) - set(_CSV_KW):
+        return None
+    import polars as pl
+
+    opts = {_CSV_KW[k]: v for k, v in kwargs.items() if v is not None}
+    if "columns" in opts and not all(isinstance(c, str) for c in opts["columns"]):
+        return None
+    try:
+        frame = pl.read_csv(path, infer_schema_length=None, try_parse_dates=False, **opts)
+    except Exception:  # noqa: BLE001 - any polars parse problem -> pandas
+        return None
+    return frame.to_pandas()
+
+
+def polars_read_parquet(path, **kwargs):
+    if not isinstance(path, (str, os.PathLike)) or set(kwargs) - {"columns", "engine"}:
+        return None
+    import polars as pl
+
+    try:
+        target = str(path)
+        if os.path.isdir(target):
+            target = os.path.join(target, "**", "*.parquet")
+        frame = pl.read_parquet(target, columns=kwargs.get("columns"))
+    except Exception:  # noqa: BLE001
+        return None
+    return frame.to_pandas()
