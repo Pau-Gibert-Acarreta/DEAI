@@ -3,6 +3,7 @@
 Answers the Presentation 1 feedback: *"pipeline stage profiling was missing"* and
 *"the workload analysis needed to justify reusability was lacking"*. The tool measures where
 trajectory time goes and how much of it is repeated work. It needs **no edits to pipeline files**.
+To reproduce the baseline run step by step, see [RUN_PROFILER.md](RUN_PROFILER.md).
 
 ```bash
 uv run python -m deai.profiling run <trajectory> [options]

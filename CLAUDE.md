@@ -42,7 +42,7 @@ uv run python run_trajectory.py spaceship_titanic_students        # course basel
 uv run pytest -q                                                   # all tests
 uv run python -m deai.profiling run spaceship_titanic_students     # stage profile -> profiles/...
 uv run python -m deai.profiling run nyc_taxi_students --repeat 3 --fingerprint-data
-uv run python -m deai.profiling suite --fingerprint-data            # every trajectory with input/, + compare.md
+uv run python -m deai.profiling suite --fingerprint-data --quiet --env TAXI_READ_ROWS=300000  # baseline run (docs/RUN_PROFILER.md)
 uv run python -m deai.profiling static house_price_students        # AST overlap only, no data needed
 uv run python -m deai.profiling compare profiles/*/*/profile.json --out docs/reports/compare.md
 ```

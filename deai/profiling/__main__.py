@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -206,6 +207,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out", help="output directory (default profiles/<trajectory>/<timestamp>_<host>_<mode>)")
     run.add_argument("--quiet", action="store_true", help="do not echo pipeline output")
     run.add_argument("--fail-fast", action="store_true")
+    run.add_argument("--env", action="append", metavar="KEY=VALUE",
+                     help="set a workload variable for the pipelines, e.g. TAXI_READ_ROWS=300000 (repeatable)")
     run.set_defaults(func=cmd_run)
 
     suite = sub.add_parser("suite", help="profile all trajectories that have data, then compare")
@@ -215,6 +218,8 @@ def build_parser() -> argparse.ArgumentParser:
     suite.add_argument("--threads", type=int)
     suite.add_argument("--quiet", action="store_true")
     suite.add_argument("--out", help="output directory (default profiles/suite_<timestamp>)")
+    suite.add_argument("--env", action="append", metavar="KEY=VALUE",
+                       help="set a workload variable for the pipelines, e.g. TAXI_READ_ROWS=300000 (repeatable)")
     suite.set_defaults(func=cmd_suite)
 
     an = sub.add_parser("analyze", help="re-analyze an existing profile.json")
@@ -237,8 +242,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def apply_env(pairs: list[str] | None) -> None:
+    """Set KEY=VALUE pairs for this process and the pipelines it launches (same syntax on every OS)."""
+    for pair in pairs or []:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise SystemExit(f"--env expects KEY=VALUE, got {pair!r}")
+        os.environ[key] = value
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    apply_env(getattr(args, "env", None))
     return args.func(args)
 
 

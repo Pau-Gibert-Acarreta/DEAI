@@ -168,3 +168,15 @@ def test_wrappers_reraise_and_keep_stack_clean():
         assert tracer.stack == [] and tracer.stage_calls[S.TRAIN] == 1
     finally:
         hooks.TRACER = old
+
+
+def test_env_option_sets_workload_variables(monkeypatch):
+    from deai.common.runtime import workload_env
+    from deai.profiling.__main__ import apply_env, build_parser
+
+    monkeypatch.delenv("TAXI_READ_ROWS", raising=False)
+    args = build_parser().parse_args(["suite", "--env", "TAXI_READ_ROWS=300000"])
+    apply_env(args.env)
+    assert workload_env()["TAXI_READ_ROWS"] == "300000"
+    with pytest.raises(SystemExit):
+        apply_env(["NO_EQUALS_SIGN"])
