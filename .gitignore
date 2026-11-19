@@ -24,3 +24,6 @@ profiles/
 # deai optimizer output (generated code, logs, results) and the read cache
 runs/
 .deai_cache/
+
+# Local assistant instructions (kept on disk, not in the repo)
+CLAUDE.md
