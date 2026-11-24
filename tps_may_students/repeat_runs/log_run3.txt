@@ -1,0 +1,53 @@
+Step 1: XGBoost: feature engineering on f_27
+Final Validation Score: 0.947179
+Final Validation Score: 0.949023
+Final Validation Score: 0.947581
+Final Validation Score: 0.949404
+Final Validation Score: 0.949805
+Step 2: LightGBM: feature engineering on multiple columns
+Final Validation Score: 0.901844
+Final Validation Score: 0.906405
+Final Validation Score: 0.906537
+Step 3: Different models with heavy feature engineering
+Final Validation Score: 0.956663
+Final Validation Score: 0.811687
+Final Validation Score: 0.945500
+Final Validation Score: 0.850462
+Step 4: LightGBM: number of leaves
+Final Validation Score: 0.960211
+Final Validation Score: 0.948601
+Final Validation Score: 0.962159
+Step 5: LightGBM: number of boosting rounds
+Final Validation Score: 0.952930
+Final Validation Score: 0.958692
+Final Validation Score: 0.960978
+Step 6: LightGBM on transformed inputs: rank transform and hashed sparse features
+Final Validation Score: 0.934084
+Loading data...
+Processing string features...
+Processing numeric features...
+Combining features...
+Running 5-fold cross-validation...
+Final Validation Score: 0.871410
+------------------------------------------------------------
+Ranking by pooled out-of-fold ROC AUC (higher is better)
+ 1  pipeline_4_3  0.962159
+ 2  pipeline_5_3  0.960978
+ 3  pipeline_4_1  0.960211
+ 4  pipeline_5_2  0.958692
+ 5  pipeline_3_1  0.956663
+ 6  pipeline_5_1  0.952930
+ 7  pipeline_1_5  0.949805
+ 8  pipeline_1_4  0.949404
+ 9  pipeline_1_2  0.949023
+10  pipeline_4_2  0.948601
+11  pipeline_1_3  0.947581
+12  pipeline_1_1  0.947179
+13  pipeline_3_3  0.945500
+14  pipeline_6_1  0.934084
+15  pipeline_2_3  0.906537
+16  pipeline_2_2  0.906405
+17  pipeline_2_1  0.901844
+18  pipeline_6_2  0.871410
+19  pipeline_3_4  0.850462
+20  pipeline_3_2  0.811687
