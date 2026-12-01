@@ -92,11 +92,15 @@ def test_planner_uses_workload_not_dataset(tmp_path):
               "ops": [{"op": "sklearn:BaseForest.fit", "excl_s": 95.0, "cpu_excl_s": 94.0, "calls": 5}]}
              for s in (1, 2) for v in (1, 2)]
     heavy = plan_trajectory(traj, {"pipelines": pipes, "analysis": {}}, cores=8, ram_bytes=16 * 1024**3)
-    assert heavy.forest_threads > 1 and heavy.workers * heavy.forest_threads <= 8
-    for p in pipes:  # same code, tiny workload: forest fit no longer worth threads
+    assert heavy.budget and heavy.total_threads == 8 and heavy.workers == 2 and not heavy.warm
+    fixed = plan_trajectory(traj, {"pipelines": pipes, "analysis": {}}, cores=8, ram_bytes=16 * 1024**3,
+                            disable=["budget"])  # ablation: fixed split
+    assert fixed.forest_threads > 1 and fixed.workers * fixed.forest_threads <= 8
+    for p in pipes:  # same code, tiny workload: forest fit no longer worth threads, imports dominate
         p["ops"][0].update(excl_s=0.2, cpu_excl_s=0.2)
         p["wall_s"], p["stage_wall_s"] = 3.0, {"import": 2.0, "train": 0.2}
-    light = plan_trajectory(traj, {"pipelines": pipes, "analysis": {}}, cores=8, ram_bytes=16 * 1024**3)
+    light = plan_trajectory(traj, {"pipelines": pipes, "analysis": {}}, cores=8, ram_bytes=16 * 1024**3,
+                            disable=["budget"])
     assert light.forest_threads == 0 and light.warm
     big_ram = [dict(p, process={"peak_tree_rss_bytes": 12 * 1024**3}) for p in pipes]
     assert plan_trajectory(traj, {"pipelines": big_ram, "analysis": {}}, cores=8,
@@ -131,28 +135,30 @@ def _toy_trajectory(tmp_path, forest=False):
 
 
 @pytest.mark.parametrize("warm", [False, True])
-def test_scheduler_runs_steps_in_parallel_with_isolation(tmp_path, warm):
-    from deai.orchestration.scheduler import Job, Scheduler, idle_fraction
+def test_executor_runs_steps_in_parallel_with_isolation(tmp_path, warm):
+    import dataclasses
+
+    from deai.orchestration.executor import Executor
+    from deai.orchestration.planner import InterimPlanner
 
     traj = _toy_trajectory(tmp_path)
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     config = {"repo_root": repo, "trajectory_folder": str(traj.folder), "code_dirs": [],
-              "preimport": ["numpy", "pandas"] if warm else [], "thread_caps": 1,
-              "patches": {"state_dir": str(tmp_path / "state")}, "max_jobs": 10 if warm else 1,
-              "max_rss_mb": 10**6}
-    steps = []
-    for step, refs in sorted(traj.pipelines_by_step().items()):
-        steps.append([Job(r.pipeline_id, r.step, str(traj.folder / r.file), str(traj.folder / r.file),
-                          str(tmp_path / f"{r.pipeline_id}.log"), expected_peak_bytes=10**8,
-                          env={"TOY_FACTOR": "2"} if r.pipeline_id == "pipeline_2_1" else {})
-                      for r in refs])
-    sched = Scheduler(config, workers=2)
-    results = {r["pipeline_id"]: r for r in sched.run_steps(steps)}
+              "preimport": ["numpy", "pandas"] if warm else [],
+              "patches": {"state_dir": str(tmp_path / "state"), "thread_budget": True},
+              "artifact_dir": str(tmp_path / "artifacts"), "max_jobs": 10 if warm else 1, "max_rss_mb": 10**6}
+    graph = InterimPlanner(traj, cores=4).plan()
+    for tid, t in list(graph.tasks.items()):
+        env = {"TOY_FACTOR": "2"} if tid == "pipeline_2_1" else {}
+        graph.tasks[tid] = dataclasses.replace(t, expected_peak_bytes=10**8,
+                                               run=dataclasses.replace(t.run, env=env))
+    report = Executor(graph, config, total_threads=4, max_workers=2, log_dir=tmp_path).run()
+    results = {r["pipeline_id"]: r for r in report.results}
     assert all(r["status"] == "ok" for r in results.values()), results
     expected = {f"pipeline_{s}_{v}": float((np.random.RandomState(s * 10 + v).rand(200, 3)[:, 0]
                                             * (2 if (s, v) == (2, 1) else 1)).sum()) for s in (1, 2) for v in (1, 2)}
     for pid, value in expected.items():  # settings.py re-read per pipeline: env change only affects 2_1
         assert results[pid]["score"] == pytest.approx(value, rel=1e-12)
-    step1_end = max(r["end_s"] for r in results.values() if r["step"] == 1)
-    assert all(r["start_s"] >= step1_end for r in results.values() if r["step"] == 2)  # barrier
-    assert idle_fraction(sched.timeline, 2) is not None
+    step1_end = max(r["end_s"] for r in results.values() if r["group"] == "step 1")
+    assert all(r["start_s"] >= step1_end for r in results.values() if r["group"] == "step 2")  # barrier
+    assert report.worker_idle_fraction is not None and report.thread_utilization is not None

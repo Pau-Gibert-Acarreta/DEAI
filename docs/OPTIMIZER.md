@@ -32,6 +32,8 @@ baseline used it. Output: `results.json`, `summary.md`, `pipelines.csv`, `plan.j
 | `cache` | cross-pipeline reuse | repeated, expensive reads are stored once as Arrow files and loaded by later pipelines | admitted only after a read-back comparison; key includes file size + mtime + arguments |
 | `warm` | import cache | persistent workers pre-import the trajectory's libraries and run many pipelines | per-pipeline reset of cwd, sys.path, argv, env, warnings, pandas options, trajectory modules |
 | `parallel` | inter-pipeline parallelism | pipelines of a step run concurrently (barrier between steps) | the manifests declare variants independent ("any order or concurrent") |
+| `budget` | intra-pipeline parallelism (live) | all CPU threads are shared by the running tasks via weighted water-filling and re-split whenever a task starts or finishes; heavy calls read their grant when they start (forest fit 1→grant, LightGBM/XGBoost/CatBoost `n_jobs=-1` capped, HistGB OpenMP, CV helpers) | forest fit, LightGBM, XGBoost, CatBoost and HistGB give identical models at any thread count (tested); BLAS is never re-threaded because its results change with the thread count |
+| `memo` | intermediate-result reuse | an identical `fit` / `fit_transform` (class + parameters + library versions + data fingerprint) loads the fitted state instead of refitting; concurrent identical fits wait for the first (single-flight) | only calls with a fixed integer `random_state`; a hit loads a fresh copy |
 
 **Read cache, no OOM, nothing hard-coded:** keys are computed at run time. An entry is admitted on
 the second identical read (`--cache-min-hits`) if that read took ≥ 0.5 s (`--cache-min-seconds`)
@@ -45,13 +47,30 @@ resident in-memory store, so caching adds no RAM. Each run starts with an empty 
 after `--max-jobs` pipelines or when their memory exceeds `--max-rss-mb`, which frees leaked
 memory and protects the RAM budget.
 
-**Inter vs intra pipeline parallelism:** `workers × threads ≤ logical CPUs`. The planner projects
+**Execution model:** a planner turns the trajectory into a task graph (`deai/common/tasks.py`) and
+the executor (`deai/orchestration/executor.py`) runs it on persistent worker processes, not
+threads. The GIL serializes pandas work (measured: 4 threads 1.19× vs 4 processes 1.56×), and the
+working directory, environment, `np.random` and stdout belong to the whole process. Step barriers
+are dependencies, so a DAG planner can replace the interim planner without executor changes (see
+[DAG_INTEGRATION.md](DAG_INTEGRATION.md)). The read cache admits files that the planner expects
+to be read several times from their first read, makes concurrent identical reads wait for one
+(single-flight), and deletes an entry after the last expected read.
+
+**Inter vs intra pipeline parallelism, live budget (default):** up to `--workers` tasks run at
+once, bounded by step width and RAM. `--threads` total threads (default: all logical CPUs) are
+split by water-filling: each thread goes to the task projected to finish last, only if it helps
+(serial pandas tasks keep 1 thread). Threads freed by early finishers are lent to running tasks at
+their next heavy call (`--no-borrowing` disables this for ablation). With `--disable budget` the
+older fixed split below is used.
+
+**Fixed split (ablation):** `workers × threads ≤ logical CPUs`. The planner projects
 the makespan for every worker count, with per-step LPT scheduling and barriers. Operations that
 are already multithreaded need their cores, and forests scale with the R1 efficiency measured on
 this laptop. RAM caps the worker count: `workers × peak ≤ 85 % RAM`. At run time a memory guard
-starts a pipeline only if the available RAM covers its expected peak, otherwise it waits. With
-several workers, native thread pools are capped at `threads` per pipeline. LightGBM, XGBoost,
-CatBoost and HistGB were checked to give identical models at 2 and 12 threads.
+starts a pipeline only if the available RAM covers its expected peak, otherwise it waits.
+LightGBM, XGBoost, CatBoost and HistGB were checked to give identical models at 2 and 12 threads.
+BLAS (OpenBLAS) is not capped in either mode: LogisticRegression/Ridge differ by up to 2e-10
+between 1 and 12 BLAS threads.
 
 ## How options are selected (workload-aware, no dataset names)
 
@@ -68,6 +87,7 @@ as overhead). The report states score parity, ranking preservation and the numbe
 
 ## Ablations
 
-`--only R1,parallel` (exactly these), `--enable R7`, `--disable cache`, `--workers 2 --threads 6`.
+`--only R1,parallel` (exactly these), `--enable R7`, `--disable cache`, `--disable memo`,
+`--disable budget` (fixed split), `--no-borrowing`, `--workers 3 --threads 12`.
 For incremental stacking, add options one at a time; for leave-one-out, use `--disable X` on the
 automatic plan.
