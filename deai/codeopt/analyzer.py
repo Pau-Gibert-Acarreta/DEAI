@@ -35,7 +35,7 @@ from .rewrite import DEFAULT_ORDER, rewrite_source
 
 FOREST_NAMES = {"RandomForestRegressor", "RandomForestClassifier", "ExtraTreesRegressor", "ExtraTreesClassifier"}
 READERS = {"read_csv", "read_parquet", "read_feather", "read_json", "read_excel", "read_pickle"}
-OPTIONS = ("R1", "R2", "R3", "R4", "R6", "R7", "cache", "warm", "parallel")
+OPTIONS = ("R1", "R2", "R3", "R4", "R6", "R7", "cache", "warm", "parallel", "memo", "budget")
 EXPERIMENTAL = {"R7"}
 # Rule -> profile operations it accelerates, minimum share of wall time, expected speedup (benchmarks).
 RULE_OPS = {
@@ -55,17 +55,21 @@ class Plan:
     polars: bool = False  # R7
     cache: bool = False
     warm: bool = False
-    workers: int = 1
-    threads: int | None = None  # native thread cap per pipeline (None = library default)
+    workers: int = 1  # upper bound on concurrent tasks (step width, RAM)
+    threads: int | None = None  # fixed per-task threads, only when the live budget is off
+    memo: bool = False  # fit memoization (intermediate-result reuse)
+    budget: bool = False  # live thread budget (water-filling + borrowing); includes R1
+    total_threads: int = 1
     preimport: list[str] = field(default_factory=list)
     reasons: dict = field(default_factory=dict)
     estimates: dict = field(default_factory=dict)
 
     @property
     def enabled(self) -> list[str]:
-        out = [r for r in ("R1",) if self.forest_threads > 1] + list(self.rules)
+        out = (["R1"] if self.forest_threads > 1 or self.budget else []) + list(self.rules)
         out += (["R7"] if self.polars else []) + (["cache"] if self.cache else [])
         out += (["warm"] if self.warm else []) + (["parallel"] if self.workers > 1 else [])
+        out += (["memo"] if self.memo else []) + (["budget"] if self.budget else [])
         return out
 
     def to_json(self) -> dict:
@@ -123,6 +127,7 @@ def profile_features(profile: dict) -> dict:
         stage.update(p.get("stage_wall_s") or {})
     reuse = (profile.get("analysis", {}).get("reuse_dynamic") or {}).get("by_kind") or {}
     dup_read_s = (reuse.get("read") or {}).get("duplicate_s") or _duplicate_read_seconds(pipes)
+    dup_fit_s = sum((reuse.get(k) or {}).get("duplicate_s") or 0.0 for k in ("fit", "fit_transform"))
     return {
         "total_wall_s": total,
         "pipeline_wall_s": {p["pipeline_id"]: p["wall_s"] for p in pipes},
@@ -132,6 +137,7 @@ def profile_features(profile: dict) -> dict:
         "op_time": dict(op_time), "op_cpu": dict(op_cpu), "op_calls": dict(op_calls),
         "stage_share": {k: v / total for k, v in stage.items()},
         "duplicate_read_s": dup_read_s,
+        "duplicate_fit_s": dup_fit_s,
         "scores": {p["pipeline_id"]: p.get("score") for p in pipes},
     }
 
@@ -242,6 +248,21 @@ def plan_trajectory(trajectory: Trajectory, profile: dict | None = None, cores: 
     want["parallel"] = sf["max_step_width"] > 1
     why["parallel"] = f"max {sf['max_step_width']} independent pipelines per step"
 
+    # --- fit memoization (intermediate-result reuse)
+    if pf:
+        dup = pf["duplicate_fit_s"]
+        want["memo"] = dup >= max(5.0, 0.01 * pf["total_wall_s"])
+        why["memo"] = f"duplicate fit/fit_transform time {dup:.0f}s ({dup / pf['total_wall_s']:.1%})"
+    else:
+        want["memo"] = sf["forests"]["single_job"] + sf["forests"]["parallel"] > 0
+        why["memo"] = "forest fits present (memoized only with a fixed random_state)"
+
+    # --- live thread budget: water-filling over running tasks; also covers R1 (forest fits)
+    want["budget"] = True
+    why["budget"] = (f"{cores} threads shared by running tasks; scalable work: "
+                     + ("forest fits " if sf["forests"]["single_job"] + sf["forests"]["parallel"] else "")
+                     + "GBDT/HistGB/CV calls are capped to their grant; BLAS untouched")
+
     # --- user overrides (ablation)
     if only is not None:
         want = {k: (k in only) for k in OPTIONS}
@@ -287,12 +308,23 @@ def plan_trajectory(trajectory: Trajectory, profile: dict | None = None, cores: 
         plan.estimates["baseline_s"] = round(pf["total_wall_s"], 1)
     else:
         best_w = min(max_w, max(1, cores // 4)) if max_w > 1 else 1
-    plan.workers = workers or best_w
-    t = threads or max(1, cores // plan.workers)
-    plan.threads = t if plan.workers > 1 or threads else None
-    plan.forest_threads = t if want.get("R1") else 0
-    why["workers"] = (f"{plan.workers} workers x {t} threads on {cores} logical CPUs"
-                      + (" (projected best)" if pf and not workers else ""))
+    plan.memo = want.get("memo", False)
+    plan.budget = want.get("budget", False)
+    plan.total_threads = threads if (threads and plan.budget) else cores
+    if plan.budget:
+        # Live budget: run up to the step width / RAM limit and let water-filling split the threads.
+        plan.workers = workers or max_w
+        plan.threads = None
+        plan.forest_threads = 0
+        why["workers"] = (f"up to {plan.workers} concurrent tasks; {plan.total_threads} threads re-split by "
+                          "water-filling on every task start/finish")
+    else:
+        plan.workers = workers or best_w
+        t = threads or max(1, cores // plan.workers)
+        plan.threads = t if plan.workers > 1 or threads else None
+        plan.forest_threads = t if want.get("R1") else 0
+        why["workers"] = (f"{plan.workers} workers x {t} threads on {cores} logical CPUs (fixed split)"
+                          + (" (projected best)" if pf and not workers else ""))
     return plan
 
 

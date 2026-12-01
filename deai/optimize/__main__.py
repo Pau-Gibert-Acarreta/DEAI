@@ -6,7 +6,8 @@
     uv run python -m deai.optimize run  spaceship_titanic_students --only warm,parallel  # ablation
 
 Options for ablations: ``--only a,b`` (exactly these), ``--enable`` / ``--disable`` (adjust the
-automatic plan), ``--workers`` / ``--threads``. Option names: R1 R2 R3 R4 R6 R7 cache warm parallel.
+automatic plan), ``--workers`` (max concurrent tasks) / ``--threads`` (total thread budget),
+``--no-borrowing``. Option names: R1 R2 R3 R4 R6 R7 cache warm parallel memo budget.
 
 Keep the imports at module level light: worker processes are spawned and re-import this module.
 """
@@ -46,17 +47,21 @@ def _load_baseline(path):
 def build_plan(args, trajectory, baseline):
     from deai.codeopt.analyzer import Plan, plan_trajectory
 
+    build_plan.profile_used = None
     if args.config == "baseline":
-        return Plan(trajectory=trajectory.folder.name, reasons={"config": "baseline: no optimizations, "
-                                                                "one fresh process per pipeline"})
+        import os
+
+        return Plan(trajectory=trajectory.folder.name, total_threads=os.cpu_count() or 1,
+                    reasons={"config": "baseline: no optimizations, one fresh process per pipeline"})
     profile = _load_baseline(args.profile) if getattr(args, "profile", None) else None
     if profile is None and baseline and not baseline.get("_from_run"):
         profile = baseline
     if profile is not None and profile.get("_from_run"):
         raise SystemExit("--profile needs a deai.profiling profile.json (per-operation times)")
+    build_plan.profile_used = profile
     only = set(_split(args.only)) if args.only else None
     if args.config == "all":
-        only = {"R1", "R2", "R3", "R4", "R6", "cache", "warm", "parallel"}
+        only = {"R1", "R2", "R3", "R4", "R6", "cache", "warm", "parallel", "memo", "budget"}
     return plan_trajectory(trajectory, profile, enable=_split(args.enable), disable=_split(args.disable),
                            only=only, workers=args.workers, threads=args.threads)
 
@@ -74,8 +79,11 @@ def cmd_run(args) -> int:
     from deai.codeopt.analyzer import save_plan
     from deai.codeopt.rewrite import rewrite_trajectory
     from deai.common.trajectory import load_trajectory
+    from deai.common.tasks import ScriptRun, TaskGraph
     from deai.orchestration import cache as read_cache
-    from deai.orchestration.scheduler import Job, Scheduler, idle_fraction
+    from deai.orchestration.artifacts import ArtifactStore
+    from deai.orchestration.executor import Executor
+    from deai.orchestration.planner import InterimPlanner, expected_file_reads
 
     t_start = time.perf_counter()
     trajectory = load_trajectory(REPO_ROOT / args.trajectory)
@@ -96,33 +104,34 @@ def cmd_run(args) -> int:
     if cache_dir.exists() and not args.keep_cache:
         shutil.rmtree(cache_dir, ignore_errors=True)  # fair runs start cold
     cache_dir.mkdir(parents=True, exist_ok=True)
-    patches = {"state_dir": str(cache_dir), "forest_threads": plan.forest_threads, "polars": plan.polars}
+    base_by_id = {p["pipeline_id"]: p for p in (baseline or {}).get("pipelines", [])}
+    planner_profile = build_plan.profile_used  # profile.json the analyzer planned from (or None)
+
+    # ---- plan the task graph (interim planner today; the DAG planner plugs in via --planner)
+    planner_cls = _load_planner(args.planner) if args.planner else InterimPlanner
+    graph = planner_cls(trajectory, scripts={k: v["script"] for k, v in manifest["pipelines"].items()},
+                        profile=planner_profile, cores=plan.total_threads,
+                        steps=[int(s) for s in _split(args.steps)] if args.steps else None,
+                        pipelines=_split(args.pipelines) if args.pipelines else None).plan()
+    for tid, task in list(graph.tasks.items()):  # fill RAM estimates from a run-type baseline too
+        peak = (base_by_id.get(tid, {}).get("process") or {}).get("peak_tree_rss_bytes")
+        if task.expected_peak_bytes is None and peak:
+            graph.tasks[tid] = _replace(task, expected_peak_bytes=peak)
+
+    patches = {"state_dir": str(cache_dir), "polars": plan.polars,
+               "thread_budget": plan.budget or plan.forest_threads > 1,
+               "static_threads": None if plan.budget else (plan.threads or plan.forest_threads or None),
+               "default_threads": 1}
     if plan.cache:
         patches["cache"] = {"dir": str(cache_dir), "budget_bytes": read_cache.default_budget(cache_dir),
-                            "min_hits": args.cache_min_hits, "min_seconds": args.cache_min_seconds}
+                            "min_hits": args.cache_min_hits, "min_seconds": args.cache_min_seconds,
+                            "expected_reads": expected_file_reads(graph)}
+    if plan.memo:
+        patches["memo"] = {"dir": str(cache_dir / "memo"), "min_seconds": args.memo_min_seconds}
     worker_config = {"repo_root": str(REPO_ROOT), "trajectory_folder": str(trajectory.folder),
                      "code_dirs": [str(out / "code")], "preimport": plan.preimport if plan.warm else [],
-                     "thread_caps": plan.threads, "patches": patches,
+                     "patches": patches, "artifact_dir": str(cache_dir / "artifacts"),
                      "max_jobs": args.max_jobs if plan.warm else 1, "max_rss_mb": args.max_rss_mb}
-
-    base_by_id = {p["pipeline_id"]: p for p in (baseline or {}).get("pipelines", [])}
-    selected = set(_split(args.pipelines)) if args.pipelines else None
-    steps_filter = {int(s) for s in _split(args.steps)} if args.steps else None
-    steps = []
-    for step, refs in sorted(trajectory.pipelines_by_step().items()):
-        if steps_filter and step not in steps_filter:
-            continue
-        jobs = []
-        for ref in refs:
-            if selected and ref.pipeline_id not in selected:
-                continue
-            info = manifest["pipelines"][ref.pipeline_id]
-            base = base_by_id.get(ref.pipeline_id, {})
-            jobs.append(Job(ref.pipeline_id, ref.step, info["script"], info["original"],
-                            str(out / "logs" / f"{ref.pipeline_id}.log"), base.get("wall_s"),
-                            (base.get("process") or {}).get("peak_tree_rss_bytes")))
-        if jobs:
-            steps.append(jobs)
 
     def show(r):
         b = base_by_id.get(r["pipeline_id"], {})
@@ -131,10 +140,17 @@ def cmd_run(args) -> int:
         print(f"[deai.optimize] {r['pipeline_id']:<16} {r['status']:<7} {r['wall_s']:8.1f}s"
               + (f" (baseline {b['wall_s']:.1f}s)" if b.get("wall_s") else "") + same, flush=True)
 
+    threads_desc = (f"{plan.total_threads} threads shared (water-filling)" if plan.budget
+                    else f"{plan.threads or 'default'} threads each")
     print(f"[deai.optimize] {trajectory.folder.name}: {', '.join(plan.enabled) or 'no optimizations'} | "
-          f"{plan.workers} worker(s) x {plan.threads or 'default'} threads -> {out}", flush=True)
-    scheduler = Scheduler(worker_config, plan.workers)
-    results = scheduler.run_steps(steps, on_result=show)
+          f"up to {plan.workers} task(s) at once, {threads_desc} -> {out}", flush=True)
+    executor = Executor(graph, worker_config, total_threads=plan.total_threads, max_workers=plan.workers,
+                        log_dir=out / "logs", dynamic_threads=not args.no_borrowing,
+                        artifact_store=ArtifactStore(cache_dir / "artifacts"))
+    report = executor.run(on_result=show)
+    results = report.results
+    for r in results:
+        r["step"] = graph.tasks[r["task_id"]].meta.get("step")
 
     # ---- validation + rollback: a pipeline whose score changed is re-run unoptimized
     rollbacks = []
@@ -143,13 +159,17 @@ def cmd_run(args) -> int:
                is not None and abs(r["score"] - base_by_id[r["pipeline_id"]]["score"]) > args.tolerance]
         bad += [r for r in results if r["status"] != "ok"]
         if bad:
-            safe = dict(worker_config, preimport=[], thread_caps=None, max_jobs=1,
-                        patches={"state_dir": str(cache_dir), "forest_threads": 0, "polars": False})
-            redo = [[Job(r["pipeline_id"], r["step"], manifest["pipelines"][r["pipeline_id"]]["original"],
-                         manifest["pipelines"][r["pipeline_id"]]["original"],
-                         str(out / "logs" / f"{r['pipeline_id']}.rollback.log"))] for r in bad]
+            safe = dict(worker_config, preimport=[], max_jobs=1,
+                        patches={"state_dir": str(cache_dir), "polars": False})
+            redo = TaskGraph()
+            for r in bad:
+                t = graph.tasks[r["task_id"]]
+                redo.add(_replace(t, run=ScriptRun(t.run.original, t.run.original, t.run.cwd), dependencies=(),
+                                  task_id=f"{t.task_id}.rollback"))
             print(f"[deai.optimize] rollback: re-running {len(bad)} pipeline(s) without optimizations", flush=True)
-            fixed = {r["pipeline_id"]: r for r in Scheduler(safe, 1).run_steps(redo, on_result=show)}
+            redo_report = Executor(redo, safe, total_threads=plan.total_threads, max_workers=1,
+                                   log_dir=out / "logs").run(on_result=show)
+            fixed = {r["pipeline_id"]: r for r in redo_report.results}
             for r in results:
                 if r["pipeline_id"] in fixed:
                     rollbacks.append({"pipeline_id": r["pipeline_id"], "optimized_score": r["score"],
@@ -161,12 +181,15 @@ def cmd_run(args) -> int:
 
     order = {ref.pipeline_id: i for i, ref in enumerate(trajectory.pipelines())}
     results.sort(key=lambda r: order[r["pipeline_id"]])
-    summary = summarize(trajectory, plan, manifest, results, base_by_id, scheduler, rollbacks,
-                        t_start, t_prepared, t_end, args, idle_fraction, read_cache_usage=_disk(cache_dir))
+    summary = summarize(trajectory, plan, manifest, results, base_by_id, report, rollbacks,
+                        t_start, t_prepared, t_end, args, read_cache_usage=_disk(cache_dir))
     payload = {"meta": {"trajectory": trajectory.folder.name, "config": args.config, "command": sys.argv,
                         "created": stamp, "baseline": args.baseline},
                "plan": plan.to_json(), "summary": summary, "results": results,
-               "timeline": scheduler.timeline, "worker_setup": scheduler.setup_infos,
+               "timeline": report.timeline, "worker_setup": report.setup,
+               "thread_grants": executor.budget.history,
+               "tasks": {tid: {"dependencies": list(t.dependencies), "threads": t.threads.__dict__,
+                               "expected_peak_bytes": t.expected_peak_bytes} for tid, t in graph.tasks.items()},
                "rewrites": {k: v["applied"] for k, v in manifest["pipelines"].items()}, "rollbacks": rollbacks}
     (out / "results.json").write_text(json.dumps(payload, indent=1, default=str), encoding="utf-8")
     write_reports(out, payload)
@@ -178,11 +201,29 @@ def _disk(path: Path) -> int:
     return sum(p.stat().st_size for p in path.glob("*.arrow")) if path.exists() else 0
 
 
-def summarize(trajectory, plan, manifest, results, base_by_id, scheduler, rollbacks, t_start, t_prepared,
-              t_end, args, idle_fraction, read_cache_usage):
+def _load_planner(spec: str):
+    """``package.module:ClassName`` -> planner class (same constructor as InterimPlanner)."""
+    import importlib
+
+    module, _, name = spec.partition(":")
+    if not name:
+        raise SystemExit("--planner expects 'package.module:ClassName'")
+    return getattr(importlib.import_module(module), name)
+
+
+def _replace(task, **changes):
+    import dataclasses
+
+    return dataclasses.replace(task, **changes)
+
+
+def summarize(trajectory, plan, manifest, results, base_by_id, report, rollbacks, t_start, t_prepared,
+              t_end, args, read_cache_usage):
     total = t_end - t_start
     cache_hits = sum(r.get("counters", {}).get("cache", {}).get("hits", 0) for r in results)
     cache_miss = sum(r.get("counters", {}).get("cache", {}).get("misses", 0) for r in results)
+    memo_hits = sum(r.get("counters", {}).get("memo", {}).get("hits", 0) for r in results)
+    memo_saved = sum(r.get("counters", {}).get("memo", {}).get("saved_s_x1000", 0) for r in results) / 1000
     base_ids = [r["pipeline_id"] for r in results if r["pipeline_id"] in base_by_id]
     base_total = sum(base_by_id[i]["wall_s"] for i in base_ids) if base_ids else None
     if base_total and args._baseline_total and set(base_ids) == set(args._baseline_selection or []):
@@ -215,8 +256,11 @@ def summarize(trajectory, plan, manifest, results, base_by_id, scheduler, rollba
         "baseline_best_score": best([base_by_id[i].get("score") for i in base_ids]) if base_ids else None,
         "score_parity": parity,
         "ranking_preserved": ranking_ok,
-        "peak_rss_bytes": scheduler.peak_total_rss,
-        "worker_idle_fraction": idle_fraction(scheduler.timeline, plan.workers),
+        "peak_rss_bytes": report.peak_rss_bytes,
+        "worker_idle_fraction": report.worker_idle_fraction,
+        "thread_utilization": report.thread_utilization,
+        "memo_hits": memo_hits,
+        "memo_saved_s": memo_saved,
         "cache_hit_ratio": cache_hits / (cache_hits + cache_miss) if cache_hits + cache_miss else None,
         "cache_disk_bytes": read_cache_usage,
         "optimizer_overhead_s": overhead,
@@ -240,8 +284,11 @@ def write_reports(out: Path, payload: dict) -> None:
         return "n/a" if v is None else fmt.format(v)
 
     lines = [f"# Optimized run: {payload['meta']['trajectory']} ({payload['meta']['config']})", "",
-             f"- Enabled: {', '.join(plan['enabled']) or 'none'}; {plan['workers']} worker(s) x "
-             f"{plan['threads'] or 'default'} threads; forest threads {plan['forest_threads'] or 'off'}",
+             f"- Enabled: {', '.join(plan['enabled']) or 'none'}; up to {plan['workers']} task(s) at once; "
+             + (f"{plan['total_threads']} threads shared by water-filling (thread utilization "
+                f"{f(s.get('thread_utilization'), '{:.0%}')})" if plan.get("budget")
+                else f"{plan['threads'] or 'default'} threads each"),
+             f"- Fit memoization: {s.get('memo_hits', 0)} hits, {s.get('memo_saved_s', 0):.0f} s of fitting skipped",
              f"- Total wall time: **{s['total_wall_s']:.1f} s**"
              + (f" vs baseline {s['baseline_total_wall_s']:.1f} s -> **speedup {s['speedup']:.2f}x**"
                 if s.get("speedup") else ""),
@@ -291,6 +338,12 @@ def build_parser():
             p.add_argument("--cache-min-seconds", type=float, default=0.5)
             p.add_argument("--max-jobs", type=int, default=25, help="warm worker recycles after N pipelines")
             p.add_argument("--max-rss-mb", type=float, default=3000, help="warm worker recycles above this RSS")
+            p.add_argument("--memo-min-seconds", type=float, default=0.5,
+                           help="memoize only fits that took at least this long")
+            p.add_argument("--planner", help="task-graph planner 'package.module:Class' "
+                                             "(default: deai.orchestration.planner:InterimPlanner)")
+            p.add_argument("--no-borrowing", action="store_true",
+                           help="ablation: grants are set when a task starts, freed threads are not lent out")
             p.add_argument("--env", action="append", metavar="KEY=VALUE", help="workload variable, e.g. TAXI_READ_ROWS=300000")
     return parser
 

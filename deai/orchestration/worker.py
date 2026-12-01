@@ -1,18 +1,20 @@
-"""Worker process: runs pipelines like ``cd <folder> && python pipeline.py``, optionally warm.
+"""Worker process: executes tasks (whole scripts today, DAG callables later), optionally warm.
 
-Started by :mod:`deai.orchestration.scheduler` with the *spawn* method (identical on Windows,
-macOS and Linux). Keep the module-level imports light: thread caps must be set before numpy and
-friends load.
+Started by :mod:`deai.orchestration.executor` with the *spawn* method (identical on Windows,
+macOS and Linux). Keep module-level imports light.
 
 * **Import cache (warm worker):** the worker imports the trajectory's heavy modules once
-  (``preimport``), then runs many pipelines. A pipeline's own ``import`` statements become cheap
-  dictionary lookups. Isolation between pipelines: cwd, ``sys.path``, ``sys.argv``,
+  (``preimport``), then runs many tasks. Isolation between tasks: cwd, ``sys.path``, ``sys.argv``,
   ``os.environ``, warnings filters and pandas options are restored, and modules that belong to the
-  trajectory (e.g. ``settings``) are unloaded so they re-read the environment. The worker
-  recycles itself after ``max_jobs`` pipelines or when its memory exceeds ``max_rss_mb``.
-* **Cold mode** (``warm=False``): one fresh process per pipeline, which matches ``run_trajectory.py``.
-* Pipeline stdout/stderr (including C-level output from LightGBM etc.) go to a per-pipeline log
-  via file-descriptor redirection; the score is parsed from that log.
+  trajectory (e.g. ``settings``) are unloaded so they re-read the environment. The worker recycles
+  itself after ``max_jobs`` tasks or when its memory exceeds ``max_rss_mb``.
+* **Thread budget:** the worker owns slot ``slot`` of the shared grant array. Patched heavy calls
+  read ``grants[slot]`` when they start (:func:`deai.codeopt.patches.install_budget_enforcement`).
+  BLAS thread pools are never changed (their results depend on the thread count).
+* **Caches:** file reads (:mod:`deai.orchestration.cache`) and fit memoization
+  (:mod:`deai.orchestration.memo`) are shared with all other workers through the state directory.
+* Task stdout/stderr (including C-level output from LightGBM etc.) go to a per-task log via
+  file-descriptor redirection; a script's score is parsed from that log.
 """
 
 from __future__ import annotations
@@ -22,18 +24,12 @@ import sys
 import time
 
 
-def _apply_thread_caps(threads):
-    if threads:
-        for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
-            os.environ[name] = str(int(threads))
-
-
 def _counter_snapshot():
     from deai.codeopt import helpers, patches
-    from deai.orchestration import cache
+    from deai.orchestration import cache, memo
 
-    return {"helpers": dict(helpers.STATS), "patches": dict(patches.STATS), "cache": dict(cache.STATS)}
+    return {"helpers": dict(helpers.STATS), "patches": dict(patches.STATS), "cache": dict(cache.STATS),
+            "memo": dict(memo.STATS)}
 
 
 def _counter_delta(before, after):
@@ -46,13 +42,25 @@ def _counter_delta(before, after):
     return out
 
 
-def _setup(config) -> dict:
-    """Thread caps, pre-imports and patches. Returns timing info."""
+class _Grant:
+    """Reads this worker's live thread grant from the shared array."""
+
+    def __init__(self, grants, slot, fallback):
+        self.grants, self.slot, self.fallback = grants, slot, fallback
+
+    def __call__(self) -> int:
+        if self.grants is None:
+            return self.fallback
+        value = self.grants[self.slot]
+        return value if value > 0 else self.fallback
+
+
+def _setup(config, grants=None, slot=0) -> dict:
+    """Pre-imports and patches. Returns timing info."""
     t0 = time.perf_counter()
     repo = config["repo_root"]
     if repo not in sys.path:
         sys.path.insert(0, repo)
-    _apply_thread_caps(config.get("thread_caps"))
     imported, failed = [], []
     for name in config.get("preimport") or []:
         try:
@@ -60,34 +68,38 @@ def _setup(config) -> dict:
             imported.append(name)
         except Exception:  # noqa: BLE001 - a module a pipeline imports lazily may be missing
             failed.append(name)
-    patches_cfg = config.get("patches") or {}
+    p = config.get("patches") or {}
     installed = []
-    if patches_cfg.get("cache"):
-        from deai.orchestration import cache
+    from deai.orchestration import cache
 
-        c = patches_cfg["cache"]
-        cache.configure(c["dir"], c.get("budget_bytes"), c.get("min_hits", 2), c.get("min_seconds", 0.5))
+    if p.get("cache"):
+        c = p["cache"]
+        cache.configure(c["dir"], c.get("budget_bytes"), c.get("min_hits", 2), c.get("min_seconds", 0.5),
+                        expected_reads=c.get("expected_reads"))
         installed.append("cache")
-    elif patches_cfg.get("state_dir"):
-        from deai.orchestration import cache
-
-        cache.configure(patches_cfg["state_dir"], enabled=False)
-    if patches_cfg.get("polars"):
+    elif p.get("state_dir"):
+        cache.configure(p["state_dir"], enabled=False)
+    if p.get("polars"):
         from deai.codeopt import patches
 
         if patches.install_polars_readers():
             installed.append("R7")
-    if patches_cfg.get("cache"):  # cache outermost: a hit skips Polars/pandas entirely
-        from deai.orchestration import cache
-
+    if p.get("cache"):  # cache outermost: a hit skips Polars/pandas entirely
         cache.patch_pandas()
-    if patches_cfg.get("forest_threads", 0) > 1:
+    if p.get("thread_budget"):
         from deai.codeopt import patches
 
-        if patches.install_thread_budget(int(patches_cfg["forest_threads"])):
-            installed.append("R1")
+        if p.get("static_threads"):  # fixed split (ablation): every task gets the same threads
+            get_grant = _Grant(None, slot, int(p["static_threads"]))
+        else:
+            get_grant = _Grant(grants, slot, int(p.get("default_threads") or 1))
+        installed += [f"budget:{name}" for name in patches.install_budget_enforcement(get_grant)]
+    if p.get("memo"):  # after the budget wrappers, so a memo hit skips the fit entirely
+        from deai.orchestration import memo
+
+        installed += [f"memo:{name}" for name in memo.install(p["memo"]["dir"], p["memo"].get("min_seconds", 0.5))]
     return {"setup_s": time.perf_counter() - t0, "preimported": imported, "preimport_failed": failed,
-            "patches": installed}
+            "patches": installed, "slot": slot}
 
 
 def _reset_state(snapshot, folders):
@@ -99,11 +111,14 @@ def _reset_state(snapshot, folders):
     os.environ.clear()
     os.environ.update(snapshot["environ"])
     warnings.filters[:] = snapshot["warnings"]
+    keep_roots = _protected_roots()
     for name, module in list(sys.modules.items()):
         file = getattr(module, "__file__", None) or ""
-        if name not in snapshot["modules"] and file and any(
-                os.path.abspath(file).startswith(f) for f in folders):
-            del sys.modules[name]
+        if name in snapshot["modules"] or not file or name.split(".")[0] == "deai":
+            continue
+        path = os.path.abspath(file)
+        if any(path.startswith(f) for f in folders) and not any(path.startswith(r) for r in keep_roots):
+            del sys.modules[name]  # task-local module (e.g. settings.py): re-imported fresh next time
     pd = sys.modules.get("pandas")
     if pd is not None:
         try:
@@ -121,24 +136,65 @@ def _reset_state(snapshot, folders):
     gc.collect()
 
 
-def run_job(job, config) -> dict:
-    """Run one pipeline in this process and restore the process state afterwards."""
+def _protected_roots() -> list[str]:
+    """Installed packages are never unloaded (C extensions such as numpy cannot be loaded twice)."""
+    import site
+    import sysconfig
+
+    roots = {sys.prefix, sys.base_prefix, sysconfig.get_paths().get("purelib", ""),
+             sysconfig.get_paths().get("platlib", "")}
+    try:
+        roots.update(site.getsitepackages())
+    except AttributeError:  # pragma: no cover - virtualenv without getsitepackages
+        pass
+    return [os.path.abspath(r) + os.sep for r in roots if r]
+
+
+def _run_script(run: dict):
     import runpy
+
+    sys.argv[:] = [run["original"]]
+    runpy.run_path(run["script"], run_name="__main__")
+
+
+def _run_callable(run: dict, config):
+    import importlib
+
+    from deai.orchestration.artifacts import ArtifactStore
+
+    store = ArtifactStore(config["artifact_dir"])
+    module, _, name = run["target"].partition(":")
+    func = importlib.import_module(module)
+    for part in name.split("."):
+        func = getattr(func, part)
+    kwargs = dict(run.get("kwargs") or {})
+    kwargs.update({param: store.get(key) for param, key in (run.get("inputs") or {}).items()})
+    result = func(**kwargs)
+    outputs = list(run.get("outputs") or [])
+    if len(outputs) == 1:
+        store.put(outputs[0], result)
+    elif outputs:
+        for key, value in zip(outputs, result, strict=True):
+            store.put(key, value)
+
+
+def run_job(job, config) -> dict:
+    """Run one task in this process and restore the process state afterwards."""
     import traceback
     import warnings
 
     from deai.common.trajectory import parse_score
 
-    folder = os.path.abspath(config["trajectory_folder"])
+    run = job["run"]
+    folder = os.path.abspath(run.get("cwd") or config["trajectory_folder"])
     folders = [folder + os.sep] + [os.path.abspath(f) + os.sep for f in config.get("code_dirs", [])]
     snapshot = {"cwd": os.getcwd(), "path": list(sys.path), "argv": list(sys.argv),
                 "environ": dict(os.environ), "warnings": list(warnings.filters),
                 "modules": set(sys.modules)}
     counters_before = _counter_snapshot()
-    os.environ.update(job.get("env") or {})
+    os.environ.update(run.get("env") or {})
     os.chdir(folder)
     sys.path.insert(0, folder)
-    sys.argv[:] = [job["original"]]
 
     log = open(job["log"], "w", encoding="utf-8", errors="replace")  # noqa: SIM115
     sys.stdout.flush()
@@ -149,11 +205,14 @@ def run_job(job, config) -> dict:
     status, error = "ok", None
     c0, t0 = time.process_time(), time.perf_counter()
     try:
-        runpy.run_path(job["script"], run_name="__main__")
+        if run["kind"] == "script":
+            _run_script(run)
+        else:
+            _run_callable(run, config)
     except SystemExit as exc:
         if exc.code not in (None, 0):
             status, error = "failed", f"SystemExit({exc.code})"
-    except BaseException as exc:  # noqa: BLE001 - report every pipeline failure
+    except BaseException as exc:  # noqa: BLE001 - report every task failure
         status, error = "failed", f"{type(exc).__name__}: {exc}"
         traceback.print_exc()
     wall = time.perf_counter() - t0
@@ -168,21 +227,22 @@ def run_job(job, config) -> dict:
     _reset_state(snapshot, folders)
 
     score = None
-    with open(job["log"], encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            parsed = parse_score(line)
-            if parsed is not None:
-                score = parsed
-    if status == "ok" and score is None:
-        status, error = "failed", "no 'Final Validation Score:' line"
-    return {"pipeline_id": job["pipeline_id"], "status": status, "error": error, "score": score,
-            "wall_s": wall, "cpu_s": cpu, "pid": os.getpid(),
-            "counters": _counter_delta(counters_before, _counter_snapshot())}
+    if job.get("reports_score", True):
+        with open(job["log"], encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parsed = parse_score(line)
+                if parsed is not None:
+                    score = parsed
+        if status == "ok" and score is None:
+            status, error = "failed", "no 'Final Validation Score:' line"
+    return {"task_id": job["task_id"], "pipeline_id": job.get("pipeline_id") or job["task_id"],
+            "status": status, "error": error, "score": score, "wall_s": wall, "cpu_s": cpu,
+            "pid": os.getpid(), "counters": _counter_delta(counters_before, _counter_snapshot())}
 
 
-def worker_main(conn, config) -> None:
+def worker_main(conn, config, grants=None, slot=0) -> None:
     """Process entry point: set up once, then serve jobs until told to stop or recycled."""
-    info = _setup(config)
+    info = _setup(config, grants, slot)
     conn.send({"ready": True, **info})
     jobs = 0
     try:
@@ -196,8 +256,9 @@ def worker_main(conn, config) -> None:
         try:
             result = run_job(job, config)
         except Exception as exc:  # noqa: BLE001 - harness problem: report it, keep the worker alive
-            result = {"pipeline_id": job["pipeline_id"], "status": "failed", "score": None, "wall_s": 0.0,
-                      "cpu_s": 0.0, "error": f"worker error: {type(exc).__name__}: {exc}", "counters": {}}
+            result = {"task_id": job["task_id"], "pipeline_id": job.get("pipeline_id") or job["task_id"],
+                      "status": "failed", "score": None, "wall_s": 0.0, "cpu_s": 0.0,
+                      "error": f"worker error: {type(exc).__name__}: {exc}", "counters": {}}
         jobs += 1
         rss_mb = psutil.Process().memory_info().rss / 1e6 if psutil else 0.0
         recycle = jobs >= config.get("max_jobs", 10**9) or rss_mb > config.get("max_rss_mb", 10**9)
