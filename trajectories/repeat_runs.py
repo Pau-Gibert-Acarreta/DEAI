@@ -52,9 +52,11 @@ def main():
     parser.add_argument("folder")
     parser.add_argument("--runs", type=int, default = 5)
     parser.add_argument("--fraction", type=float, default=0.1)
-    parser.add_argument("--env-var", default="TPS_SAMPLE_FRACTION")
+    parser.add_argument("--env-var")
     parser.add_argument("--compare-only", action="store_true")
     args = parser.parse_args()
+    if not args.compare_only and not args.env_var:
+        parser.error("--env-var is required unless --compare-only is used")
     
     folder = Path(args.folder).resolve()
     out_dir = folder / "repeat_runs"
