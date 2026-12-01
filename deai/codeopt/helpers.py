@@ -59,13 +59,13 @@ def read_parquet_sample(path, *args, sample=None, **kwargs):
 
     from deai.orchestration import cache as read_cache
 
-    key_extra = {"sample": sample}
-    cached = read_cache.lookup("read_parquet_sample", path, kwargs, key_extra)
-    if cached is not None:
-        return cached
-    import time
+    return read_cache.cached_call("read_parquet_sample", path, kwargs,
+                                  lambda: _fused_read_sample(path, kwargs, sample, reader),
+                                  extra={"sample": sample})
 
-    t0 = time.perf_counter()
+
+def _fused_read_sample(path, kwargs, sample, reader):
+    pd = _pd()
     import pyarrow.parquet as pq
 
     try:
@@ -84,7 +84,6 @@ def read_parquet_sample(path, *args, sample=None, **kwargs):
         rng = meta[0]
         result.index = pd.Index(rng["start"] + positions.astype("int64") * rng["step"], name=rng.get("name"))
     STATS["read_parquet_sample.fast"] += 1
-    read_cache.store("read_parquet_sample", path, kwargs, key_extra, result, time.perf_counter() - t0)
     return result
 
 

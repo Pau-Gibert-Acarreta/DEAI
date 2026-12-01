@@ -3,19 +3,19 @@
 Design (no hard-coded files, no extra RAM):
 
 * **What is cached is decided at run time.** Every read call is keyed by reader, absolute path,
-  file size + mtime (all files of a parquet directory) and its arguments. A per-key hit counter
-  (one append-only file per key, safe across processes) records how often the same read happens.
-  An entry is admitted when the key was seen ``min_hits`` times *and* the read took at least
-  ``min_seconds``. One-off and cheap reads are never cached.
-* **Entries live on disk** as Arrow IPC files (written atomically with ``os.replace``), never in
-  a long-lived in-memory store. Loading an entry gives exactly the frame the pipeline would have
-  built anyway, so caching never adds resident memory and cannot cause OOM. The disk footprint is
-  bounded by ``budget_bytes`` with LRU eviction.
-* **Exactness:** before an entry is admitted it is read back and compared with the original frame
-  (values, dtypes, index, columns). Keys that do not round-trip are marked uncacheable.
-
-Workers call :func:`configure` once, then :func:`patch_pandas`. Helpers (e.g. the fused
-read+sample) use :func:`lookup` / :func:`store` directly.
+  file size + mtime (all files of a parquet directory) and its arguments. An entry is admitted when
+  the planner expects the file to be read by several tasks, or when the same read has been seen
+  ``min_hits`` times, and only if the read took at least ``min_seconds``.
+* **Single-flight:** concurrent tasks that need the same entry wait for the first reader instead
+  of all reading the file (:class:`deai.orchestration.flight.SingleFlight`).
+* **Entries live on disk** as Arrow IPC files written atomically (``os.replace``), served through
+  the OS file cache on every OS. A load produces exactly the frame the task would have built, as a
+  fresh object, so tasks never share mutable data and caching never adds resident memory.
+* **Liveness:** with planner-provided consumer counts (``expected_reads``: path → number of reads)
+  all entries of a file are deleted after its last expected read; otherwise the disk budget is kept
+  by the eviction policy (LRU by default, same interface as a cost-aware policy would have).
+* **Exactness and benefit:** before admission the entry is read back and compared with the
+  original frame, and it must load in under ``min_gain_ratio`` of the original read time.
 """
 
 from __future__ import annotations
@@ -28,7 +28,20 @@ import os
 import time
 from pathlib import Path
 
+from .flight import SingleFlight
+
 STATS: collections.Counter = collections.Counter()
+
+
+class LRUPolicy:
+    """Eviction ranking over on-disk entries: least recently used (written or read) first.
+
+    Same role as an in-memory policy's ``victims()``; a cost-aware policy could rank by
+    ``size / recompute_seconds`` instead (recompute time is stored next to every entry).
+    """
+
+    def victims(self, entries: list[dict]) -> list[dict]:
+        return sorted(entries, key=lambda e: e["mtime"])
 
 
 class _Config:
@@ -38,18 +51,21 @@ class _Config:
     min_hits = 2
     min_seconds = 0.5
     min_gain_ratio = 0.6  # admit only if loading the entry takes < 60 % of the original read
+    expected_reads: dict = {}  # resolved path -> expected number of reads (planner consumer counts)
+    policy = LRUPolicy()
 
 
 CONFIG = _Config()
 
 
 def configure(directory, budget_bytes: int | None = None, min_hits: int = 2, min_seconds: float = 0.5,
-              enabled: bool = True) -> None:
+              enabled: bool = True, expected_reads: dict | None = None) -> None:
     CONFIG.directory = Path(directory)
     CONFIG.directory.mkdir(parents=True, exist_ok=True)
     if budget_bytes is not None:
         CONFIG.budget_bytes = int(budget_bytes)
     CONFIG.min_hits, CONFIG.min_seconds, CONFIG.enabled = int(min_hits), float(min_seconds), enabled
+    CONFIG.expected_reads = {_norm(p): int(n) for p, n in (expected_reads or {}).items()}
 
 
 def default_budget(directory) -> int:
@@ -63,6 +79,10 @@ def default_budget(directory) -> int:
 # --------------------------------------------------------------------------------------------
 # keys
 # --------------------------------------------------------------------------------------------
+
+def _norm(path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
+
 
 def _file_signature(path: Path) -> list | None:
     try:
@@ -79,8 +99,12 @@ def _file_signature(path: Path) -> list | None:
         return None
 
 
+def _digest(text: str, n: int = 16) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:n]
+
+
 def make_key(reader: str, path, kwargs: dict, extra: dict | None = None) -> str | None:
-    """Stable key, or None when the call cannot be keyed safely (file objects, callables, ...)."""
+    """``<file digest>-<call digest>``, or None when the call cannot be keyed safely."""
     if not isinstance(path, (str, os.PathLike)):
         return None
     p = Path(path).resolve()
@@ -88,11 +112,10 @@ def make_key(reader: str, path, kwargs: dict, extra: dict | None = None) -> str 
     if sig is None:
         return None
     try:
-        blob = json.dumps({"r": reader, "p": str(p), "s": sig, "k": kwargs, "x": extra or {}},
-                          sort_keys=True)
+        call = json.dumps({"r": reader, "k": kwargs, "x": extra or {}, "s": sig}, sort_keys=True)
     except (TypeError, ValueError):
         return None
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+    return f"{_digest(_norm(p))}-{_digest(call)}"
 
 
 # --------------------------------------------------------------------------------------------
@@ -104,14 +127,17 @@ def _paths(key):
     return d / f"{key}.arrow", d / f"{key}.hits", d / f"{key}.nocache"
 
 
-def _count_hit(key) -> int:
-    hits = _paths(key)[1]
-    fd = os.open(hits, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+def _append(path: Path) -> int:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
         os.write(fd, b".")
     finally:
         os.close(fd)
-    return hits.stat().st_size
+    return path.stat().st_size
+
+
+def _count_hit(key) -> int:
+    return _append(_paths(key)[1])
 
 
 def _load(path: Path):
@@ -131,6 +157,25 @@ def frames_identical(a, b) -> bool:
         return False
 
 
+def _load_entry(key):
+    entry = _paths(key)[0]
+    if not entry.exists():
+        return None
+    t0 = time.perf_counter()
+    try:
+        frame = _load(entry)
+    except Exception:  # noqa: BLE001 - partial/corrupt/just evicted: treat as a miss
+        STATS["errors"] += 1
+        return None
+    try:
+        os.utime(entry)  # LRU
+    except OSError:
+        pass
+    STATS["hits"] += 1
+    STATS["hit_load_s_x1000"] += int((time.perf_counter() - t0) * 1000)
+    return frame
+
+
 def lookup(reader: str, path, kwargs: dict, extra: dict | None = None):
     """Return the cached frame or None. Also counts the access for admission."""
     if not CONFIG.enabled:
@@ -138,28 +183,16 @@ def lookup(reader: str, path, kwargs: dict, extra: dict | None = None):
     key = make_key(reader, path, kwargs, extra)
     if key is None:
         return None
-    entry, _hits, _no = _paths(key)
     _count_hit(key)
-    if entry.exists():
-        t0 = time.perf_counter()
-        try:
-            frame = _load(entry)
-        except Exception:  # noqa: BLE001 - corrupt/partial entry: ignore it
-            STATS["errors"] += 1
-            return None
-        try:
-            os.utime(entry)  # LRU
-        except OSError:
-            pass
-        STATS["hits"] += 1
-        STATS["hit_load_s_x1000"] += int((time.perf_counter() - t0) * 1000)
-        return frame
-    STATS["misses"] += 1
-    return None
+    frame = _load_entry(key)
+    if frame is None:
+        STATS["misses"] += 1
+    return frame
 
 
-def store(reader: str, path, kwargs: dict, extra: dict | None, frame, read_seconds: float) -> bool:
-    """Admit ``frame`` if the key is frequent and expensive enough; returns True if written."""
+def store(reader: str, path, kwargs: dict, extra: dict | None, frame, read_seconds: float,
+          force: bool = False) -> bool:
+    """Admit ``frame`` if it is frequent (or ``force``: planner says it is shared) and expensive."""
     if not CONFIG.enabled:
         return False
     pd = __import__("pandas")
@@ -172,7 +205,7 @@ def store(reader: str, path, kwargs: dict, extra: dict | None, frame, read_secon
     if entry.exists() or nocache.exists():
         return False
     seen = hits.stat().st_size if hits.exists() else 0
-    if seen < CONFIG.min_hits:
+    if seen < CONFIG.min_hits and not force:
         return False
     import pyarrow as pa
 
@@ -210,21 +243,79 @@ def store(reader: str, path, kwargs: dict, extra: dict | None, frame, read_secon
     return True
 
 
+def _expected(path) -> int:
+    try:
+        return CONFIG.expected_reads.get(_norm(path), 0)
+    except OSError:
+        return 0
+
+
+def _consume(path) -> None:
+    """Count one completed read of ``path``; drop its entries after the last expected read."""
+    expected = _expected(path)
+    if not expected:
+        return
+    digest = _digest(_norm(path))
+    # One marker file per completed read: creating distinct files is atomic on every OS, while
+    # concurrent appends to one file can lose increments on Windows.
+    import uuid
+
+    (CONFIG.directory / f"{digest}.use-{os.getpid()}-{uuid.uuid4().hex}").touch()
+    if sum(1 for _ in CONFIG.directory.glob(f"{digest}.use-*")) >= expected:
+        for entry in CONFIG.directory.glob(f"{digest}-*.arrow"):
+            try:
+                entry.unlink()
+                STATS["released"] += 1
+            except OSError:  # being read by another process (Windows): budget eviction handles it
+                pass
+
+
+def cached_call(reader: str, path, kwargs: dict, compute, extra: dict | None = None):
+    """Full read path: hit → load; shared/frequent miss → single-flight compute + store."""
+    key = make_key(reader, path, kwargs, extra) if CONFIG.enabled else None
+    if key is None:
+        return compute()
+    seen = _count_hit(key)
+    frame = _load_entry(key)
+    if frame is None:
+        STATS["misses"] += 1
+        shared = _expected(path) >= 2
+        nocache = _paths(key)[2]
+        if (shared or seen >= CONFIG.min_hits) and not nocache.exists():
+            flight = SingleFlight(CONFIG.directory / f"{key}.lock",
+                                  lambda: _paths(key)[0].exists() or nocache.exists())
+            with flight as producer:
+                if producer:
+                    t0 = time.perf_counter()
+                    frame = compute()
+                    store(reader, path, kwargs, extra, frame, time.perf_counter() - t0, force=shared)
+            if not producer:
+                STATS["single_flight_waits"] += 1
+                STATS["single_flight_wait_s_x1000"] += int(flight.waited_s * 1000)
+                frame = _load_entry(key)
+        if frame is None:
+            t0 = time.perf_counter()
+            frame = compute()
+            store(reader, path, kwargs, extra, frame, time.perf_counter() - t0)
+    _consume(path)
+    return frame
+
+
 def _evict() -> None:
     entries = []
     for p in CONFIG.directory.glob("*.arrow"):
         try:
             st = p.stat()
-            entries.append((st.st_mtime, st.st_size, p))
+            entries.append({"path": p, "size": st.st_size, "mtime": st.st_mtime})
         except OSError:
             pass
-    total = sum(e[1] for e in entries)
-    for _mtime, size, p in sorted(entries):
+    total = sum(e["size"] for e in entries)
+    for e in CONFIG.policy.victims(entries):
         if total <= CONFIG.budget_bytes:
             break
         try:
-            p.unlink()
-            total -= size
+            e["path"].unlink()
+            total -= e["size"]
             STATS["evictions"] += 1
         except OSError:  # in use by another process (Windows): skip
             pass
@@ -246,13 +337,7 @@ def _wrap_reader(func, name):
     def wrapper(path, *args, **kwargs):
         if args or not CONFIG.enabled:
             return func(path, *args, **kwargs)
-        cached = lookup(name, path, kwargs)
-        if cached is not None:
-            return cached
-        t0 = time.perf_counter()
-        result = func(path, **kwargs)
-        store(name, path, kwargs, None, result, time.perf_counter() - t0)
-        return result
+        return cached_call(name, path, kwargs, lambda: func(path, **kwargs))
 
     wrapper._deai_cached = True
     wrapper.__wrapped__ = func
