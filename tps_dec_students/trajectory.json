@@ -1,0 +1,151 @@
+{
+  "name": "tps_dec_students",
+  "schema_version": 2,
+  "execution": {
+    "step_order": "ascending; barrier between steps",
+    "within_step": "independent; any order or concurrent",
+    "artifact_dependencies": "none; every script is standalone",
+    "winner_selection": "none; replay all fixed candidates"
+  },
+  "evaluation": {
+    "metric": "pooled out-of-fold accuracy",
+    "maximize": true,
+    "splitter": "StratifiedKFold",
+    "n_splits": 5,
+    "shuffle": true,
+    "random_state": 42,
+    "ranking_ties": "equal scores share rank"
+  },
+  "steps": [
+    {
+      "step": 1,
+      "name": "Logistic regression: regularization strength and penalty type",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_1_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_3.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+
+    {
+      "step": 2,
+      "name": "Logistic regression: depth of feature engineering",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_2_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_2_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_2_3.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_2_4.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_2_5.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+
+    {
+      "step": 3,
+      "name": "Different models",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_3_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_3_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_3_3.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_3_4.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "name": "Tree ensembles: number of members",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_4_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_4_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_4_3.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_4_4.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "name": "LightGBM with feature selection: selector type and size.",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_5_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_3.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_4.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_5.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_6.py",
+          "artifact_dependencies": []
+        }
+      ]
+    }
+  ]
+}
