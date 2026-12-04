@@ -68,7 +68,7 @@ class Rule(ast.NodeTransformer):
 class FuseReadSample(Rule):
     id, name = "R2", "fuse_read_sample"
 
-    def _is_read_parquet(self, node) -> bool:
+    def _is_read(self, node) -> bool:
         return (_is_attr_call(node, "read_parquet") and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in self.pd)
 
@@ -88,7 +88,7 @@ class FuseReadSample(Rule):
             s1 = body[i]
             s2 = body[i + 1] if i + 1 < len(body) else None
             if (isinstance(s1, ast.Assign) and len(s1.targets) == 1 and isinstance(s1.targets[0], ast.Name)
-                    and self._is_read_parquet(s1.value) and isinstance(s2, ast.Assign)
+                    and self._is_read(s1.value) and isinstance(s2, ast.Assign)
                     and len(s2.targets) == 1 and isinstance(s2.targets[0], ast.Name)
                     and s2.targets[0].id == s1.targets[0].id and _is_attr_call(s2.value, "sample")
                     and isinstance(s2.value.func.value, ast.Name) and s2.value.func.value.id == s1.targets[0].id
@@ -109,7 +109,7 @@ class FuseReadSample(Rule):
 
     def visit_Call(self, node):
         self.generic_visit(node)
-        if (_is_attr_call(node, "sample") and self._is_read_parquet(node.func.value) and self._sample_ok(node)):
+        if (_is_attr_call(node, "sample") and self._is_read(node.func.value) and self._sample_ok(node)):
             return ast.copy_location(self._fused(node.func.value, node, node.lineno), node)
         return node
 
@@ -193,4 +193,216 @@ class DropUnusedImports(Rule):
         return node
 
 
-ALL_RULES = {cls.id: cls for cls in (FuseReadSample, CaseInsensitiveContains, MapDict, DropUnusedImports)}
+class DagRegions(Rule):
+    """Lower straight-line read/transform regions to a common recipe format."""
+
+    id, name = "dag", "dag_regions"
+
+    def __init__(self, tree):
+        super().__init__(tree)
+        from .dag_helpers import bbl_fingerprint
+
+        self.regions = []
+        self.claimed_reads = set()
+        self.protected_depth = 0
+        self.bbl_helpers = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+                            and node.name in {"clean_bbl_to_int", "_canonical_bbl"}
+                            and bbl_fingerprint(node)}
+        self.sample_helpers = {alias.asname or alias.name
+                               for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                               and node.level == 0 and node.module == "settings"
+                               for alias in node.names if alias.name == "sample_rows"}
+
+    def is_read(self, node):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"read_csv", "read_parquet"}
+                and isinstance(node.func.value, ast.Name) and node.func.value.id in self.pd
+                and len(node.args) == 1 and not isinstance(node.args[0], ast.Starred)
+                and all(k.arg is not None for k in node.keywords))
+
+    @staticmethod
+    def _operator(node, binding):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and not node.args and all(k.arg is not None for k in node.keywords)):
+            return False
+        name = node.func.attr
+        kw = {k.arg: k.value for k in node.keywords}
+        if name == "sample":
+            return ("random_state" in kw and set(kw) <= SAMPLE_KEYS
+                    and all(isinstance(v, ast.Constant)
+                            or isinstance(v, ast.Name) and v.id != binding for v in kw.values()))
+        if name == "reset_index":
+            return set(kw) == {"drop"} and isinstance(kw["drop"], ast.Constant) and kw["drop"].value is True
+        if name == "rename" and set(kw) == {"columns"}:
+            mapping = kw["columns"]
+            return isinstance(mapping, ast.Dict) and all(
+                isinstance(v, ast.Constant) and isinstance(v.value, str) for v in mapping.keys + mapping.values)
+        if name in {"drop", "dropna"}:
+            key = "columns" if name == "drop" else "subset"
+            return set(kw) == {key} and isinstance(kw[key], ast.List) and all(
+                isinstance(v, ast.Constant) and isinstance(v.value, str) for v in kw[key].elts)
+        return False
+
+    def _split(self, value, binding=None):
+        operators = []
+        while self._operator(value, binding):
+            operators.append(value)
+            value = value.func.value
+        return value, list(reversed(operators))
+
+    @staticmethod
+    def _target(stmt):
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            return stmt.targets[0].id
+        return None
+
+    @staticmethod
+    def _kwargs(call):
+        return ast.Dict(keys=[ast.Constant(k.arg) for k in call.keywords],
+                        values=[k.value for k in call.keywords])
+
+    @staticmethod
+    def _column(node, binding):
+        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                and node.value.id == binding and isinstance(node.slice, ast.Constant)
+                and type(node.slice.value) is str):
+            return node.slice.value
+        return None
+
+    @staticmethod
+    def _step(operation, **arguments):
+        return ast.Call(func=ast.Attribute(value=ast.Constant(None), attr=operation, ctx=ast.Load()),
+                        args=[], keywords=[ast.keyword(arg=k, value=ast.Constant(v))
+                                           for k, v in arguments.items()])
+
+    def _column_step(self, stmt, binding, reader_alias):
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+            return None, None
+        column = self._column(stmt.targets[0], binding)
+        if column is None:
+            return None, None
+        value = stmt.value
+        if (column == "bbl_int" and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id in self.bbl_helpers and not value.keywords
+                and len(value.args) == 1 and isinstance(value.args[0], ast.Name)
+                and value.args[0].id == binding):
+            return self._step("normalize_bbl", column=column), value.func
+        expression = ast.unparse(value)
+        for node in ast.walk(value):
+            source = self._column(node, binding)
+            if source is not None:
+                expected = (f"{reader_alias}.to_datetime({binding}[{source!r}], "
+                            "errors='coerce', utc=True).dt.tz_localize(None)")
+                if expression == expected:
+                    return self._step("normalize_utc_date", column=column, source=source), None
+        return None, None
+
+    def _filter_step(self, value, binding):
+        if not (_is_attr_call(value, "copy") and not value.args and not value.keywords):
+            return None
+        selection = value.func.value
+        if not (isinstance(selection, ast.Subscript) and isinstance(selection.value, ast.Name)
+                and selection.value.id == binding):
+            return None
+        predicate = selection.slice
+        if (isinstance(predicate, ast.Compare) and len(predicate.ops) == 1
+                and isinstance(predicate.ops[0], ast.Gt) and isinstance(predicate.comparators[0], ast.Constant)
+                and type(predicate.comparators[0].value) is int and predicate.comparators[0].value == 0):
+            column = self._column(predicate.left, binding)
+            if column is not None:
+                return self._step("filter_positive", column=column)
+        if _is_attr_call(predicate, "notna") and not predicate.args and not predicate.keywords:
+            column = self._column(predicate.func.value, binding)
+            if column is not None:
+                return self._step("filter_notna", column=column)
+        return None
+
+    def _lower(self, read, operators, sample_helper=None, bbl_helper=None):
+        self.applied.lines.append(read.lineno)
+        self.regions.append((read, operators))
+        self.claimed_reads.add((read.lineno, read.col_offset))
+        steps = [ast.Tuple(elts=[ast.Constant(op.func.attr), self._kwargs(op)], ctx=ast.Load())
+                 for op in operators]
+        return ast.copy_location(ast.Call(
+            func=_helper("dag_region"), args=[read.func, ast.Constant(read.func.attr), read.args[0],
+                                            self._kwargs(read), ast.List(elts=steps, ctx=ast.Load()),
+                                            ast.Constant(f"{read.lineno}:{read.col_offset}"),
+                                            sample_helper or ast.Constant(None),
+                                            bbl_helper or ast.Constant(None)], keywords=[]), read)
+
+    def _body(self, body):
+        result = []
+        index = 0
+        while index < len(body):
+            stmt = body[index]
+            binding = self._target(stmt)
+            if binding is None:
+                result.append(stmt)
+                index += 1
+                continue
+            read, operators = self._split(stmt.value, binding)
+            end = index + 1
+            if self.is_read(read):
+                bbl_helper = None
+                while end < len(body):
+                    following = body[end]
+                    step, helper = self._column_step(following, binding, read.func.value.id)
+                    if step and (helper is None or bbl_helper is None):
+                        operators.append(step)
+                        bbl_helper = helper or bbl_helper
+                        end += 1
+                        continue
+                    if self._target(following) != binding:
+                        break
+                    filter_step = self._filter_step(following.value, binding)
+                    if filter_step:
+                        operators.append(filter_step)
+                        end += 1
+                        continue
+                    root, next_ops = self._split(following.value, binding)
+                    if not next_ops or not isinstance(root, ast.Name) or root.id != binding:
+                        break
+                    operators.extend(next_ops)
+                    end += 1
+                if end < len(body) and isinstance(body[end], ast.Return):
+                    root, tail = self._split(body[end].value, binding)
+                    if tail and isinstance(root, ast.Name) and root.id == binding:
+                        operators.extend(tail)
+                        result.append(ast.copy_location(
+                            ast.Return(value=self._lower(read, operators, bbl_helper=bbl_helper)), body[end]))
+                        index = end + 1
+                        continue
+                if operators:
+                    stmt.value = self._lower(read, operators, bbl_helper=bbl_helper)
+            result.append(stmt)
+            index = end
+        return result
+
+    def visit_Try(self, node):
+        # A handler or finally block can observe a completed intermediate assignment.
+        self.protected_depth += 1
+        try:
+            return self.generic_visit(node)
+        finally:
+            self.protected_depth -= 1
+
+    visit_TryStar = visit_Try
+
+    def generic_visit(self, node):
+        if not self.protected_depth:
+            for name in ("body", "orelse", "finalbody"):
+                if isinstance(getattr(node, name, None), list):
+                    setattr(node, name, self._body(getattr(node, name)))
+        return super().generic_visit(node)
+
+    def visit_Call(self, node):
+        if (isinstance(node.func, ast.Name) and node.func.id in self.sample_helpers
+                and len(node.args) == 1 and not node.keywords and self.is_read(node.args[0])):
+            return self._lower(node.args[0], [self._step("sample_rows")], sample_helper=node.func)
+        read, operators = self._split(node)
+        if operators and self.is_read(read):
+            return self._lower(read, operators)
+        return self.generic_visit(node)
+
+
+ALL_RULES = {cls.id: cls for cls in (DagRegions, FuseReadSample, CaseInsensitiveContains, MapDict, DropUnusedImports)}

@@ -17,6 +17,28 @@ The runner runs each pipeline inside its competition folder, so the pipelines ca
 It writes the ranking to `<folder>/results/summary.json`. To run a single pipeline, run it
 from its folder (e.g. `cd house_price_students && python pipeline_1_1.py`).
 
+## DAG analysis and optimization
+
+Use Python 3.12 or newer. If `uv` is unavailable, install it with
+`python -m pip install uv`. From the repository root, install the locked
+dependencies and run the DAG verification suite:
+
+```bash
+uv sync --locked
+uv run --locked python check_dag.py
+```
+
+With the project environment already activated, use `python check_dag.py`.
+The suite runs the DAG regressions, tests the DAG alongside the original
+optimizer, and checks all four trajectories on the main branch using generated
+inputs. It prints an interactive HTML report path for each trajectory. GitHub
+Actions runs the same command on pull requests.
+
+Use `python check_dag.py --all-trajectories` to include TPS May and TPS December
+from their local folders or the local `origin/trajectories` ref. See the
+[optimizer guide](docs/OPTIMIZER.md#analyze-and-visualize-preprocessing-dependencies)
+for individual checks and benchmark commands.
+
 ## Spaceship Titanic
 
 Download the data from the [Kaggle competition data page](https://www.kaggle.com/competitions/spaceship-titanic/data): sign in, accept the competition rules, and click **Download All**.

@@ -6,7 +6,7 @@
     uv run python -m deai.optimize run  spaceship_titanic_students --only warm,parallel  # ablation
 
 Options for ablations: ``--only a,b`` (exactly these), ``--enable`` / ``--disable`` (adjust the
-automatic plan), ``--workers`` / ``--threads``. Option names: R1 R2 R3 R4 R6 R7 cache warm parallel.
+automatic plan), ``--workers`` / ``--threads``. Option names: R1 R2 R3 R4 R6 R7 cache dag warm parallel.
 
 Keep the imports at module level light: worker processes are spawned and re-import this module.
 """
@@ -43,7 +43,34 @@ def _load_baseline(path):
     raise SystemExit(f"unrecognized baseline file: {path}")
 
 
-def build_plan(args, trajectory, baseline):
+def _dag_passes(value):
+    from deai.codeopt.dag_analysis import PASSES
+
+    rules = _split(value)
+    if value == "none":
+        return ()
+    unknown = set(rules) - set(PASSES)
+    if unknown:
+        raise argparse.ArgumentTypeError(f"unknown DAG rules: {', '.join(sorted(unknown))}")
+    return tuple(rule for rule in PASSES if rule in rules)
+
+
+def analyze_selection(args, trajectory):
+    from deai.codeopt.dag_analysis import analyze
+
+    selected = set(_split(getattr(args, "pipelines", None)))
+    steps = {int(s) for s in _split(getattr(args, "steps", None))}
+    ids = {ref.pipeline_id for ref in trajectory.pipelines()
+           if (not selected or ref.pipeline_id in selected) and (not steps or ref.step in steps)}
+    return analyze([trajectory], args.dag_rules, ids)
+
+
+def _write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+
+
+def build_plan(args, trajectory, baseline, graph=None):
     from deai.codeopt.analyzer import Plan, plan_trajectory
 
     if args.config == "baseline":
@@ -56,8 +83,13 @@ def build_plan(args, trajectory, baseline):
         raise SystemExit("--profile needs a deai.profiling profile.json (per-operation times)")
     only = set(_split(args.only)) if args.only else None
     if args.config == "all":
-        only = {"R1", "R2", "R3", "R4", "R6", "cache", "warm", "parallel"}
-    return plan_trajectory(trajectory, profile, enable=_split(args.enable), disable=_split(args.disable),
+        only = {"R1", "R2", "R3", "R4", "R6", "cache", "warm", "parallel", "dag"}
+    if graph is not None:
+        from deai.codeopt.dag_analysis import attach_profile
+
+        attach_profile(graph, profile)
+    dag_summary = {key: value for key, value in (graph or {}).items() if key not in {"nodes", "sites", "policies"}}
+    return plan_trajectory(trajectory, profile, dag_summary=dag_summary, enable=_split(args.enable), disable=_split(args.disable),
                            only=only, workers=args.workers, threads=args.threads)
 
 
@@ -65,9 +97,49 @@ def cmd_plan(args) -> int:
     from deai.common.trajectory import load_trajectory
 
     trajectory = load_trajectory(REPO_ROOT / args.trajectory)
-    plan = build_plan(args, trajectory, _load_baseline(args.baseline))
+    graph = analyze_selection(args, trajectory) if args.config != "baseline" else None
+    plan = build_plan(args, trajectory, _load_baseline(args.baseline), graph)
     print(json.dumps(plan.to_json(), indent=1, default=str))
     return 0
+
+
+def cmd_dag(args) -> int:
+    from deai.codeopt.dag_analysis import analyze
+    from deai.common.trajectory import load_trajectory
+    from deai.profiling.static_reuse import prefix_dag, redundancy_candidates
+
+    trajectories = [load_trajectory(REPO_ROOT / path) for path in dict.fromkeys(args.trajectories)]
+    operators = analyze(trajectories, args.dag_rules)
+    graph = operators
+    if args.kind == "prefix":
+        graph = prefix_dag(trajectories)
+    elif args.kind == "redundancy":
+        graph = redundancy_candidates(trajectories, operators)
+    if args.html:
+        from deai.codeopt.dag_visual import write_viewer
+
+        write_viewer(args.html, operators)
+    if args.out:
+        _write_json(args.out, graph)
+    elif not args.html:
+        print(json.dumps(graph, indent=1))
+    return 0
+
+
+def cmd_dag_audit(args) -> int:
+    from deai.optimize.dag_audit import audit
+
+    return audit([REPO_ROOT / path for path in args.trajectories], args.out, args.smoke)
+
+
+def cmd_dag_demo(args) -> int:
+    from deai.optimize.dag_demo import run_demo
+
+    if args.rows < 10:
+        raise SystemExit("--rows must be at least 10")
+    if args.out.exists():
+        raise SystemExit(f"demo output already exists: {args.out}")
+    return run_demo(args.out, args.rows)
 
 
 def cmd_run(args) -> int:
@@ -82,7 +154,8 @@ def cmd_run(args) -> int:
     baseline = _load_baseline(args.baseline)
     args._baseline_total = (baseline or {}).get("_total_wall_s")
     args._baseline_selection = (baseline or {}).get("_selection")
-    plan = build_plan(args, trajectory, baseline)
+    analysis = analyze_selection(args, trajectory) if args.config != "baseline" else None
+    plan = build_plan(args, trajectory, baseline, analysis)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     tag = args.config if args.config != "auto" else "auto"
     out = (Path(args.out) if args.out else REPO_ROOT / "runs" / trajectory.folder.name / f"{stamp}_{tag}").resolve()
@@ -92,18 +165,28 @@ def cmd_run(args) -> int:
     manifest = rewrite_trajectory(trajectory, out / "code", plan.rules)
     t_prepared = time.perf_counter()
 
-    cache_dir = Path(args.cache_dir) if args.cache_dir else REPO_ROOT / ".deai_cache" / trajectory.folder.name
+    cache_dir = Path(args.cache_dir).absolute() if args.cache_dir else REPO_ROOT / ".deai_cache" / trajectory.folder.name
     if cache_dir.exists() and not args.keep_cache:
         shutil.rmtree(cache_dir, ignore_errors=True)  # fair runs start cold
     cache_dir.mkdir(parents=True, exist_ok=True)
     patches = {"state_dir": str(cache_dir), "forest_threads": plan.forest_threads, "polars": plan.polars}
-    if plan.cache:
-        patches["cache"] = {"dir": str(cache_dir), "budget_bytes": read_cache.default_budget(cache_dir),
-                            "min_hits": args.cache_min_hits, "min_seconds": args.cache_min_seconds}
+    use_dag = "dag" in plan.rules
+    if plan.cache or use_dag:
+        cache_config = {"dir": str(cache_dir), "budget_bytes": read_cache.default_budget(cache_dir),
+                        "min_hits": args.cache_min_hits, "min_seconds": args.cache_min_seconds}
+        if plan.cache:
+            patches["cache"] = cache_config
+        if use_dag:
+            patches["dag"] = {**cache_config, "reuse": "cse" in args.dag_rules,
+                              "parquet_pushdown": "R2" in plan.rules and "fuse" in args.dag_rules}
     worker_config = {"repo_root": str(REPO_ROOT), "trajectory_folder": str(trajectory.folder),
                      "code_dirs": [str(out / "code")], "preimport": plan.preimport if plan.warm else [],
                      "thread_caps": plan.threads, "patches": patches,
                      "max_jobs": args.max_jobs if plan.warm else 1, "max_rss_mb": args.max_rss_mb}
+
+    if use_dag:
+        worker_config["dag_policies"] = analysis["policies"].get(str(trajectory.folder), {})
+        _write_json(out / "dag-plan.json", analysis)
 
     base_by_id = {p["pipeline_id"]: p for p in (baseline or {}).get("pipelines", [])}
     selected = set(_split(args.pipelines)) if args.pipelines else None
@@ -163,6 +246,15 @@ def cmd_run(args) -> int:
     results.sort(key=lambda r: order[r["pipeline_id"]])
     summary = summarize(trajectory, plan, manifest, results, base_by_id, scheduler, rollbacks,
                         t_start, t_prepared, t_end, args, idle_fraction, read_cache_usage=_disk(cache_dir))
+    if use_dag:
+        from deai.codeopt.dag_visual import write_viewer
+        from deai.orchestration.dag import report
+
+        graph = report(results, trajectory.folder.name)
+        _write_json(out / "dag.json", graph)
+        write_viewer(out / "dag.html", analysis, graph, summary)
+        summary["dag"] = {key: graph[key] for key in (
+            "shared_nodes", "cache_hits", "read_dependencies_skipped", "elided_operations", "fused_evaluations", "sample_index_fusions", "parquet_pushdowns", "single_flight_hits", "fuse_bbl_filter", "fuse_date_filter", "cow_filter")}
     payload = {"meta": {"trajectory": trajectory.folder.name, "config": args.config, "command": sys.argv,
                         "created": stamp, "baseline": args.baseline},
                "plan": plan.to_json(), "summary": summary, "results": results,
@@ -256,6 +348,10 @@ def write_reports(out: Path, payload: dict) -> None:
              "## Decisions", ""] + [f"- **{k}**: {v}" for k, v in plan["reasons"].items()] + [
              "", "## Pipelines (trajectory order)", "",
              "| pipeline | step | status | wall s | worker | score | rolled back |", "|---|---|---|---|---|---|---|"]
+    if graph := s.get("dag"):
+        lines[2:2] = [f"- DAG: {graph['shared_nodes']} shared nodes, {graph['cache_hits']} cache hits, "
+                      f"{graph['read_dependencies_skipped']} upstream evaluations skipped, "
+                      f"{graph['elided_operations']} redundant operators removed. See `dag.html`."]
     for r in payload["results"]:
         lines.append(f"| {r['pipeline_id']} | {r['step']} | {r['status']} | {r['wall_s']:.1f} | {r.get('worker')} | "
                      f"{f(r['score'], '{:.6g}')} | {'yes' if r.get('rolled_back') else ''} |")
@@ -266,6 +362,24 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="python -m deai.optimize", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    from deai.codeopt.dag_analysis import PASSES
+
+    graph = sub.add_parser("dag", help="analyze and visualize preprocessing dependencies without running pipelines")
+    graph.add_argument("trajectories", nargs="+")
+    graph.add_argument("--out", type=Path)
+    graph.add_argument("--html", type=Path, help="write the interactive operator graph")
+    graph.add_argument("--kind", choices=("operators", "prefix", "redundancy"), default="operators")
+    graph.add_argument("--dag-rules", type=_dag_passes, default=PASSES)
+    graph.set_defaults(func=cmd_dag)
+    audit = sub.add_parser("dag-audit", help="compile and validate all optimizer rewrites, and export each DAG")
+    audit.add_argument("trajectories", nargs="+")
+    audit.add_argument("--out", type=Path, required=True)
+    audit.add_argument("--smoke", action="store_true", help="compare preprocessing on synthetic inputs")
+    audit.set_defaults(func=cmd_dag_audit)
+    demo = sub.add_parser("dag-demo", help="benchmark DAG ablations on generated CSV data")
+    demo.add_argument("--out", type=Path, required=True, help="directory for a new demo run")
+    demo.add_argument("--rows", type=int, default=300_000)
+    demo.set_defaults(func=cmd_dag_demo)
     for name, func in (("plan", cmd_plan), ("run", cmd_run)):
         p = sub.add_parser(name)
         p.add_argument("trajectory")
@@ -278,6 +392,8 @@ def build_parser():
         p.add_argument("--disable", help="remove options from the automatic plan")
         p.add_argument("--workers", type=int)
         p.add_argument("--threads", type=int)
+        p.add_argument("--dag-rules", type=_dag_passes, default=PASSES,
+                       help="comma-separated DAG passes: " + ",".join(PASSES) + ", or none")
         p.set_defaults(func=func)
         if name == "run":
             p.add_argument("--steps", help="e.g. '1,2'")

@@ -75,7 +75,7 @@ class ProcessMonitor(threading.Thread):
     def _loop(self):
         try:
             root = psutil.Process(self.pid)
-        except psutil.Error:
+        except (psutil.Error, PermissionError):
             return
         procs, next_refresh = [root], 0.0
         while not self.stop_event.is_set():
@@ -83,6 +83,8 @@ class ProcessMonitor(threading.Thread):
             if now >= next_refresh:
                 try:
                     procs = [root] + root.children(recursive=True)
+                except (psutil.AccessDenied, PermissionError):
+                    procs = [root]
                 except psutil.Error:
                     break
                 next_refresh = now + self.CHILD_REFRESH_S
@@ -90,7 +92,7 @@ class ProcessMonitor(threading.Thread):
                 for p in procs:
                     try:
                         threads += p.num_threads()
-                    except psutil.Error:
+                    except (psutil.Error, PermissionError):
                         pass
                 self.max_threads = max(self.max_threads, threads)
             elif not root.is_running():
@@ -107,9 +109,9 @@ class ProcessMonitor(threading.Thread):
                             self.io[p.pid] = (getattr(c, "read_chars", c.read_bytes), c.read_bytes,
                                               getattr(c, "write_chars", c.write_bytes),
                                               c.read_count, c.write_count)
-                        except (AttributeError, psutil.Error):
+                        except (AttributeError, psutil.Error, PermissionError):
                             pass
-                except psutil.Error:
+                except (psutil.Error, PermissionError):
                     continue
             self.peak_tree_rss = max(self.peak_tree_rss, rss)
             self.max_processes = max(self.max_processes, len(procs))

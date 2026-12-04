@@ -62,12 +62,13 @@ def _setup(config) -> dict:
             failed.append(name)
     patches_cfg = config.get("patches") or {}
     installed = []
-    if patches_cfg.get("cache"):
+    if patches_cfg.get("cache") or patches_cfg.get("dag"):
         from deai.orchestration import cache
 
-        c = patches_cfg["cache"]
+        c = patches_cfg.get("cache") or patches_cfg["dag"]
         cache.configure(c["dir"], c.get("budget_bytes"), c.get("min_hits", 2), c.get("min_seconds", 0.5))
-        installed.append("cache")
+        if patches_cfg.get("cache"):
+            installed.append("cache")
     elif patches_cfg.get("state_dir"):
         from deai.orchestration import cache
 
@@ -81,6 +82,12 @@ def _setup(config) -> dict:
         from deai.orchestration import cache
 
         cache.patch_pandas()
+    if patches_cfg.get("dag"):
+        from deai.orchestration import dag
+
+        options = patches_cfg["dag"]
+        dag.patch_pandas(reuse=options.get("reuse", True), parquet_pushdown=options.get("parquet_pushdown", False))
+        installed.append("dag")
     if patches_cfg.get("forest_threads", 0) > 1:
         from deai.codeopt import patches
 
@@ -134,6 +141,11 @@ def run_job(job, config) -> dict:
     snapshot = {"cwd": os.getcwd(), "path": list(sys.path), "argv": list(sys.argv),
                 "environ": dict(os.environ), "warnings": list(warnings.filters),
                 "modules": set(sys.modules)}
+    dag_nodes = None
+    if config.get("patches", {}).get("dag"):
+        from deai.orchestration import dag
+
+        dag_nodes = dag.begin_pipeline(config.get("dag_policies", {}).get(job["pipeline_id"], {}))
     counters_before = _counter_snapshot()
     os.environ.update(job.get("env") or {})
     os.chdir(folder)
@@ -177,7 +189,8 @@ def run_job(job, config) -> dict:
         status, error = "failed", "no 'Final Validation Score:' line"
     return {"pipeline_id": job["pipeline_id"], "status": status, "error": error, "score": score,
             "wall_s": wall, "cpu_s": cpu, "pid": os.getpid(),
-            "counters": _counter_delta(counters_before, _counter_snapshot())}
+            "counters": _counter_delta(counters_before, _counter_snapshot()),
+            **({"dag_nodes": list(dag_nodes.values())} if dag_nodes is not None else {})}
 
 
 def worker_main(conn, config) -> None:

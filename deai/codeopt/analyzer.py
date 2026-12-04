@@ -31,11 +31,11 @@ from pathlib import Path
 
 from deai.common.trajectory import Trajectory
 
-from .rewrite import DEFAULT_ORDER, rewrite_source
+from .rewrite import DEFAULT_ORDER, RULE_ORDER, rewrite_source
 
 FOREST_NAMES = {"RandomForestRegressor", "RandomForestClassifier", "ExtraTreesRegressor", "ExtraTreesClassifier"}
 READERS = {"read_csv", "read_parquet", "read_feather", "read_json", "read_excel", "read_pickle"}
-OPTIONS = ("R1", "R2", "R3", "R4", "R6", "R7", "cache", "warm", "parallel")
+OPTIONS = ("R1", "R2", "R3", "R4", "R6", "R7", "cache", "warm", "parallel", "dag")
 EXPERIMENTAL = {"R7"}
 # Rule -> profile operations it accelerates, minimum share of wall time, expected speedup (benchmarks).
 RULE_OPS = {
@@ -53,6 +53,7 @@ class Plan:
     rules: list[str] = field(default_factory=list)  # AST rules
     forest_threads: int = 0  # R1 budget (0 = off)
     polars: bool = False  # R7
+    dag: dict = field(default_factory=dict)
     cache: bool = False
     warm: bool = False
     workers: int = 1
@@ -176,7 +177,7 @@ def _lpt(times, workers) -> float:
 
 def plan_trajectory(trajectory: Trajectory, profile: dict | None = None, cores: int | None = None,
                     ram_bytes: int | None = None, enable=(), disable=(), only=None,
-                    workers: int | None = None, threads: int | None = None) -> Plan:
+                    workers: int | None = None, threads: int | None = None, dag_summary=None) -> Plan:
     cores = cores or os.cpu_count() or 1
     if ram_bytes is None:
         try:
@@ -242,6 +243,15 @@ def plan_trajectory(trajectory: Trajectory, profile: dict | None = None, cores: 
     want["parallel"] = sf["max_step_width"] > 1
     why["parallel"] = f"max {sf['max_step_width']} independent pipelines per step"
 
+    plan.dag = dag_summary or {}
+    shared = plan.dag.get("shared_transforms", 0)
+    target_share = _share(pf, ("pandas.NDFrame.sample", "pandas.read_csv", "pandas.read_parquet")) if pf else None
+    consumers = plan.dag.get("max_transform_consumers", 0)
+    want["dag"] = (shared >= 2 or consumers >= 3) and target_share is not None and target_share >= 0.05
+    evidence = f"profiled read/sample share {target_share:.1%}" if target_share is not None else "no timing profile"
+    why["dag"] = (f"{shared} shared transform candidates, up to {consumers} pipeline consumers, {evidence}; "
+                  "auto requires two candidates or three consumers at one candidate, and a 5% share")
+
     # --- user overrides (ablation)
     if only is not None:
         want = {k: (k in only) for k in OPTIONS}
@@ -255,7 +265,7 @@ def plan_trajectory(trajectory: Trajectory, profile: dict | None = None, cores: 
         want[k] = False
         why[k] = "forced off (--disable); " + why.get(k, "")
 
-    plan.rules = [r for r in DEFAULT_ORDER if want.get(r)]
+    plan.rules = [r for r in RULE_ORDER if want.get(r)]
     plan.polars, plan.cache, plan.warm = want.get("R7", False), want.get("cache", False), want.get("warm", False)
     if plan.warm:
         plan.preimport = sorted(m for m, c in sf["imports"].items() if c >= 2)

@@ -62,10 +62,19 @@ class _Worker:
         if self.ps is None:
             return 0
         try:
-            procs = [self.ps] + self.ps.children(recursive=True)
-            return sum(p.memory_info().rss for p in procs)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            rss = self.ps.memory_info().rss
+        except (psutil.NoSuchProcess, psutil.AccessDenied, PermissionError):
             return 0
+        try:
+            children = self.ps.children(recursive=True)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, PermissionError):
+            return rss
+        for child in children:
+            try:
+                rss += child.memory_info().rss
+            except (psutil.NoSuchProcess, psutil.AccessDenied, PermissionError):
+                continue
+        return rss
 
     def stop(self):
         try:

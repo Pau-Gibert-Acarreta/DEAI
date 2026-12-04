@@ -59,7 +59,7 @@ def _called_local(stmt, functions) -> str | None:
     return None
 
 
-def _sequence(stmts, functions, depth=0) -> list[tuple[str, str]]:
+def _sequence(stmts, functions, depth=0) -> list[tuple[str, str, str]]:
     seq = []
     for stmt in stmts:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -68,7 +68,7 @@ def _sequence(stmts, functions, depth=0) -> list[tuple[str, str]]:
             seq += _sequence(stmt.body, functions, depth)
             continue
         label = type(stmt).__name__
-        seq.append((_hash(stmt), label))
+        seq.append((_hash(stmt), label, ast.unparse(stmt).splitlines()[0][:160]))
         callee = _called_local(stmt, functions)
         if callee and depth < MAX_INLINE_DEPTH:
             seq += _sequence(_strip_docstring(functions[callee].body), functions, depth + 1)
@@ -85,19 +85,21 @@ def _call_name(call: ast.Call) -> str | None:
 
 
 def analyze_file(path: Path) -> dict:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
     body = _strip_docstring(tree.body)
     functions = {n.name: n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     imports = sorted({ast.unparse(n) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))})
     calls = Counter(name for n in ast.walk(tree) if isinstance(n, ast.Call) and (name := _call_name(n)))
     seq = _sequence(body, functions)
     return {
-        "sequence": [h for h, _ in seq],
-        "labels": [lbl for _, lbl in seq],
+        "sequence": [h for h, _, _ in seq],
+        "labels": [label for _, label, _ in seq],
+        "statements": [code for _, _, code in seq],
         "functions": {name: _func_hash(fn) for name, fn in functions.items()},
         "imports": imports,
         "calls": calls,
-        "lines": len(path.read_text(encoding="utf-8").splitlines()),
+        "lines": len(source.splitlines()),
     }
 
 
@@ -187,3 +189,56 @@ def analyze_trajectory(trajectory: Trajectory) -> dict:
         "top_calls": calls.most_common(30),
         "per_pipeline": per_pipeline,
     }
+
+
+
+def redundancy_candidates(trajectories: list[Trajectory], operator_plan: dict) -> dict:
+    """Compare position-independent source overlap with the executable DAG's coverage."""
+    reports = []
+    for trajectory in trajectories:
+        source = analyze_trajectory(trajectory)
+        sites = [site for site in operator_plan["sites"] if site["trajectory"] == str(trajectory.folder)]
+        refs = {ref.pipeline_id: ref for ref in trajectory.pipelines()}
+        owners = defaultdict(set)
+        for site in sites:
+            for node_id in site["nodes"]:
+                owners[node_id].add(site["pipeline"])
+        reports.append({
+            "trajectory": trajectory.folder.name,
+            "pipelines": len(refs),
+            "dag_regions": sum(len(site["nodes"]) > 1 for site in sites),
+            "dag_shared_nodes": sum(len(pipelines) > 1 for pipelines in owners.values()),
+            "source_statements": source["statements_total"],
+            "shared_statement_fraction": source["statements_shared_share"],
+            "shared_function_candidates": source["shared_functions"],
+            "frequent_call_names": source["top_calls"],
+        })
+    return {"kind": "redundancy_candidates",
+            "scope": "Source similarity identifies candidates. Runtime equivalence requires validation.",
+            "trajectories": reports}
+
+
+
+def prefix_dag(trajectories: list[Trajectory]) -> dict:
+    """Intern equal statement prefixes as a syntax-only graph of candidate overlap."""
+    prefixes = {}
+    nodes = []
+    pipelines = []
+    for trajectory in trajectories:
+        for ref in trajectory.pipelines():
+            pipeline = len(pipelines)
+            data = analyze_file(trajectory.folder / ref.file)
+            parent = None
+            for fingerprint, label, statement in zip(data["sequence"], data["labels"], data["statements"]):
+                key = (parent, fingerprint)
+                if key not in prefixes:
+                    prefixes[key] = len(nodes)
+                    nodes.append({"id": len(nodes), "parents": [] if parent is None else [parent],
+                                  "kind": label, "statement": statement, "pipelines": []})
+                parent = prefixes[key]
+                nodes[parent]["pipelines"].append(pipeline)
+            pipelines.append({"id": pipeline, "trajectory": str(trajectory.folder),
+                              "pipeline_id": ref.pipeline_id, "step": ref.step, "terminal": parent})
+    return {"kind": "static_statement_prefixes", "nodes": nodes, "pipelines": pipelines,
+            "shared_nodes": sum(len(node["pipelines"]) > 1 for node in nodes),
+            "statement_occurrences": sum(len(node["pipelines"]) for node in nodes)}

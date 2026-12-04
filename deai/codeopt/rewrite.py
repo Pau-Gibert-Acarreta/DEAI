@@ -22,6 +22,7 @@ from deai.common.trajectory import Trajectory
 from .rules import ALL_RULES, HELPERS_ALIAS
 
 DEFAULT_ORDER = ("R6", "R2", "R3", "R4")
+RULE_ORDER = ("dag", *DEFAULT_ORDER)
 
 
 def _header(original: Path, needs_helpers: bool) -> list[ast.stmt]:
@@ -44,7 +45,7 @@ def _insert_header(tree: ast.Module, header: list[ast.stmt]) -> None:
 
 def rewrite_source(source: str, original: Path, rule_ids=DEFAULT_ORDER) -> tuple[str, dict, dict]:
     """Return (new_source, {rule_id: [lines]}, {rule_id: error}) for one pipeline."""
-    active = [r for r in DEFAULT_ORDER if r in rule_ids]
+    active = [r for r in RULE_ORDER if r in rule_ids]
     errors: dict[str, str] = {}
     while True:
         tree = ast.parse(source)

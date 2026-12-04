@@ -71,3 +71,161 @@ as overhead). The report states score parity, ranking preservation and the numbe
 `--only R1,parallel` (exactly these), `--enable R7`, `--disable cache`, `--workers 2 --threads 6`.
 For incremental stacking, add options one at a time; for leave-one-out, use `--disable X` on the
 automatic plan.
+
+## Analyze and visualize preprocessing dependencies
+
+The DAG analyzer reads the trajectory manifests and Python source before execution. It
+recognizes straight-line regions rooted in a pandas CSV or Parquet read, with seeded
+sampling, column renaming and dropping, null filtering, and index resets. It merges
+candidate operators with matching expressions and predecessors within a trajectory.
+The JSON includes occurrences, source lines, fan-out, terminal outputs, and per-site
+decisions. Arguments bound at runtime are marked in the viewer.
+
+```bash
+uv run python -m deai.optimize dag *_students     --out runs/dag-analysis/operator-plan.json --html runs/dag-analysis/dag.html
+```
+
+Open the HTML file locally to inspect node dependencies and consumers. Search by
+operator or argument, filter by pipeline, or show shared nodes and their ancestors.
+Use `dag --kind prefix` to export the earlier statement-prefix analysis.
+
+### Find reusable candidates beyond the executable DAG
+
+```bash
+uv run python -m deai.optimize dag *_students --kind redundancy --out runs/redundancy.json
+```
+
+The redundancy report compares executable DAG coverage with repeated source statements
+and matching function bodies anywhere in the analyzed pipeline sequence. Source overlap
+includes imports and control flow. A matching body can receive different frames, folds,
+or globals, so candidate counts require runtime validation before reuse.
+
+### Optimization passes
+
+| Pass | Effect |
+|---|---|
+| `cse` | Reuse a computed frame when the same operator, arguments, and upstream data recur. |
+| `fuse` | Cache eligible region outputs and branch points while skipping cache probes and writes at private internal nodes. |
+| `deduplicate` | Eliminate consecutive identical null-filtering or index-reset operations and retain the output's cache policy. |
+| `sample_index` | Lower a private sample followed by an index reset to one pandas sample with `ignore_index=True`. |
+| `prune` | Skip upstream evaluation when a usable cached output already exists. |
+| `single_flight` | On POSIX, serialize cache misses at selected shared region nodes and retry the cache after acquiring the producer lock. |
+| `fuse_bbl_filter` | Compute tax-lot IDs, filter rows, and attach the IDs only to the surviving frame. |
+| `fuse_date_filter` | Normalize dates over the original input, filter missing dates, and attach the dates only to surviving rows. |
+| `cow_filter` | Skip a separate deep copy after supported row selection on pandas 3 with copy-on-write. |
+
+The workers verify runtime identity using resolved paths, input file signatures, reader
+configuration, arguments, and upstream keys. They admit cache entries using the existing
+disk budget, Arrow round-trip check, and measured read-back cost. At selected shared nodes, concurrent requests can reuse the first
+eligible producer's result. The ordinary cache path remains available without advisory locks. When R2 is enabled alongside
+the DAG, an eligible private Parquet read followed by a sample can take the sampled
+positions in Arrow before conversion. Public intermediate results and branches retain
+their independent cache decisions. Arbitrary Python, feature-engineering functions,
+joins, and model training continue to run in the pipeline scripts.
+
+### Reuse normalized NYC housing tables
+
+The analyzer can keep the NYC housing read and sample in the same region as the
+reviewed tax-lot ID conversion, positive-ID row filter, UTC date normalization,
+and missing-date row filter. A hit on the cleaned table skips its eligible
+upstream operations. The tax-lot helper is checked against its reviewed original
+and R4-rewritten implementations. The runtime keeps the original computation for
+other helper implementations. Assignments observable in exception handlers or
+finally blocks keep their original boundaries.
+
+Use `--only dag,R2,R4` to test the combined Parquet sampling and cleaning path.
+The operator graph shows the new cleaning stages individually even when the
+physical plan caches only the final table. The two normalization/filter fusions
+run only when the derived column has a private consumer and the intermediate
+does not have its own cache decision. If the output column already exists or
+columns are duplicated, the runtime evaluates the original operations.
+The logging and viewer counters separate the two fusions from skipped copies.
+
+For a matched comparison with the six-pass plan, keep the same input and options
+and run the older pass set with
+`--dag-rules cse,fuse,deduplicate,sample_index,prune,single_flight`.
+Omit `--dag-rules` to use all nine passes.
+
+### Run the checks directly
+
+Run all six trajectory audits and produce one HTML viewer per trajectory:
+
+```bash
+uv run python tests/manual/test_all_trajectory_dags.py
+```
+
+To run only one trajectory, run its file from `tests/manual/`.
+
+| Trajectory | File |
+|---|---|
+| UK House Prices | `test_house_price_dag.py` |
+| NYC Housing | `test_housing_dag.py` |
+| NYC Taxi | `test_nyc_taxi_dag.py` |
+| Spaceship Titanic | `test_spaceship_dag.py` |
+| TPS December 2021 | `test_tps_dec_dag.py` |
+| TPS May 2022 | `test_tps_may_dag.py` |
+
+For example, use `uv run python tests/manual/test_tps_may_dag.py`. The audits check
+combined source rewrites and exact preprocessing frame parity on generated inputs.
+Each run prints its HTML path. If a trajectory folder is absent from the checkout,
+the runner reads its sources from the local `origin/trajectories` ref.
+
+Use `uv run python tests/manual/test_dag_demo.py` to see runtime cache hits and
+upstream skips on generated data. Use
+`uv run python tests/orchestration/test_combined_optimizer.py` for the
+end-to-end tests that enable both the DAG and the original rules.
+
+### Evaluation and ablations
+
+Run the generated fixture to compare the baseline, existing read cache, cache reuse
+with pruning, and all DAG passes. It generates `comparison.json` and an interactive
+`dag.html` in each DAG run directory.
+
+```bash
+uv run python -m deai.optimize dag-demo --out runs/dag-demo --rows 300000
+```
+
+For a competition benchmark, use identical data and workload settings for each run.
+
+```bash
+uv run python -m deai.optimize run nyc_housing_students --config baseline     --out runs/housing-baseline
+uv run python -m deai.optimize run nyc_housing_students --only dag     --baseline runs/housing-baseline/results.json --out runs/housing-dag
+```
+
+Use `--dag-rules cse,prune` to isolate reuse, or pass the full rule list minus the rule being tested for a leave-one-out comparison.
+Use `--only dag,R2` to measure the interaction with Parquet pushdown. Use
+`--enable dag` to add it to the existing plan. Auto mode enables it when there are
+at least two shared transform candidates or one with at least three pipeline consumers,
+and the supplied profile attributes at least 5% of wall time to CSV/Parquet reads and pandas sampling. The thresholds are
+heuristics and can be evaluated across datasets and sizes. With a profile, the plan
+also estimates repeated exclusive read/sample work from measured per-call averages.
+The estimate assumes equivalent bindings at candidate sites and excludes cache costs.
+
+Each optimized run saves `dag-plan.json` before execution, and `dag.json` and
+`dag.html` afterward. The viewer switches between planned operators and observed
+worker activity. Report end-to-end wall time, planning overhead, cache hits, pruned
+dependencies, peak memory, score parity, ranking, and rollback count. Repeat runs
+with separate output directories and use the median before drawing timing
+conclusions. The demo validates reuse and operator equivalence on generated data,
+while actual speedup depends on the competition workload.
+
+### Audit the trajectory branch
+
+The TPS May and December pipelines use a shared `settings.sample_rows` helper.
+The worker checks the helper's implementation and includes its sampling fraction,
+seed, and class threshold where applicable in the reuse key. Unrecognized helper
+implementations use the original call.
+
+Extract the trajectory folders from the local branch ref to audit them alongside main.
+
+```bash
+mkdir -p runs/trajectory-branch/sources
+git archive origin/trajectories tps_may_students tps_dec_students     | tar -xf - -C runs/trajectory-branch/sources
+uv run python -m deai.optimize dag-audit *_students     runs/trajectory-branch/sources/tps*_students --out runs/trajectory-audit --smoke
+```
+
+The audit compiles every original and combined optimizer rewrite, checks that the
+rewrite agrees with DAG extraction, and writes a graph and viewer per trajectory.
+The optional smoke run checks distinct preprocessing regions for exact frame parity
+on generated local inputs. Competition score and runtime comparisons require the
+original data and model dependencies.
