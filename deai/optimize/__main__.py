@@ -7,7 +7,7 @@
 
 Options for ablations: ``--only a,b`` (exactly these), ``--enable`` / ``--disable`` (adjust the
 automatic plan), ``--workers`` (max concurrent tasks) / ``--threads`` (total thread budget),
-``--no-borrowing``. Option names: R1 R2 R3 R4 R6 R7 cache warm parallel memo budget.
+``--no-borrowing``. Option names: R1 R2 R3 R4 R5 R6 R7 cache warm parallel memo budget.
 
 Keep the imports at module level light: worker processes are spawned and re-import this module.
 """
@@ -61,7 +61,7 @@ def build_plan(args, trajectory, baseline):
     build_plan.profile_used = profile
     only = set(_split(args.only)) if args.only else None
     if args.config == "all":
-        only = {"R1", "R2", "R3", "R4", "R6", "cache", "warm", "parallel", "memo", "budget"}
+        only = {"R1", "R2", "R3", "R4", "R5", "R6", "cache", "warm", "parallel", "memo", "budget"}
     return plan_trajectory(trajectory, profile, enable=_split(args.enable), disable=_split(args.disable),
                            only=only, workers=args.workers, threads=args.threads)
 

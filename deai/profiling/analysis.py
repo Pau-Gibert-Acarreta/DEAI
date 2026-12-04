@@ -41,6 +41,7 @@ def summarize_pipelines(repetitions: list[list[dict]]) -> list[dict]:
         summary = dict(rep)
         summary["repetitions"] = len(runs)
         summary["wall_s_runs"] = [r.get("wall_s") for r in runs]
+        summary["detail_wall_s"] = rep.get("wall_s")  # wall of the run that ops/events come from
         summary["wall_s"] = _median(summary["wall_s_runs"])
         summary["wall_s_std"] = _spread(summary["wall_s_runs"])
         summary["scores"] = [r.get("score") for r in runs]
@@ -115,7 +116,9 @@ def top_ops(pipelines: list[dict], limit: int = 30) -> list[dict]:
             rec["excl_s"] += op["excl_s"]
             rec["cpu_excl_s"] += op["cpu_excl_s"]
             rec["pipelines"] += 1
-    total = sum(p.get("wall_s") or 0 for p in pipelines) or 1.0
+    # ops come from one representative run per pipeline (with an even number of runs that is
+    # not the median wall), so shares are relative to that same run's wall time.
+    total = sum(p.get("detail_wall_s") or p.get("wall_s") or 0 for p in pipelines) or 1.0
     rows = sorted(agg.values(), key=lambda r: -r["excl_s"])[:limit]
     for r in rows:
         r["share"] = r["excl_s"] / total

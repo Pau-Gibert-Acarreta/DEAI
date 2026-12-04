@@ -21,7 +21,7 @@ from deai.common.trajectory import Trajectory
 
 from .rules import ALL_RULES, HELPERS_ALIAS
 
-DEFAULT_ORDER = ("R6", "R2", "R3", "R4")
+DEFAULT_ORDER = ("R6", "R2", "R3", "R5", "R4")  # R5 after R3: R3 needs the plain .str.lower() chain
 
 
 def _header(original: Path, needs_helpers: bool) -> list[ast.stmt]:

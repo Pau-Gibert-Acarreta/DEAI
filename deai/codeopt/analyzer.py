@@ -35,13 +35,14 @@ from .rewrite import DEFAULT_ORDER, rewrite_source
 
 FOREST_NAMES = {"RandomForestRegressor", "RandomForestClassifier", "ExtraTreesRegressor", "ExtraTreesClassifier"}
 READERS = {"read_csv", "read_parquet", "read_feather", "read_json", "read_excel", "read_pickle"}
-OPTIONS = ("R1", "R2", "R3", "R4", "R6", "R7", "cache", "warm", "parallel", "memo", "budget")
+OPTIONS = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "cache", "warm", "parallel", "memo", "budget")
 EXPERIMENTAL = {"R7"}
 # Rule -> profile operations it accelerates, minimum share of wall time, expected speedup (benchmarks).
 RULE_OPS = {
     "R2": (("pandas.NDFrame.sample", "pandas.read_parquet"), 0.01, 1.7),
     "R3": (("pandas.str.contains", "pandas.str.upper", "pandas.str.lower"), 0.01, 1.6),
     "R4": (("pandas.Series.map",), 0.01, 3.2),
+    "R5": (("pandas.str.",), 0.01, 2.0),  # prefix: every traced string method (benchmark 1.4-4x)
 }
 R1_EFFICIENCY = 0.36  # measured: 4.2x at 10 threads -> 1 + 9 * 0.36
 GB = 1024**3
@@ -154,7 +155,11 @@ def _duplicate_read_seconds(pipes) -> float:
 
 
 def _share(pf, ops) -> float:
-    return sum(pf["op_time"].get(op, 0.0) for op in ops) / pf["total_wall_s"]
+    """Share of wall time in ``ops``; an entry ending in '.' is a prefix (e.g. 'pandas.str.')."""
+    def hit(name):
+        return any(name.startswith(o) if o.endswith(".") else name == o for o in ops)
+
+    return sum(t for name, t in pf["op_time"].items() if hit(name)) / pf["total_wall_s"]
 
 
 # ------------------------------------------------------------------------------------ planning
@@ -198,7 +203,7 @@ def plan_trajectory(trajectory: Trajectory, profile: dict | None = None, cores: 
     want: dict[str, bool] = {}
 
     # --- AST rules
-    for rid in ("R2", "R3", "R4", "R6"):
+    for rid in ("R2", "R3", "R4", "R5", "R6"):
         n = sf["rule_matches"].get(rid, 0)
         if not n:
             want[rid], why[rid] = False, "no matching code"

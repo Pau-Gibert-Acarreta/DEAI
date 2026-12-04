@@ -93,13 +93,27 @@ def _update(h, obj, depth=0) -> None:
         raise Uncacheable(f"cannot fingerprint {type(obj).__name__}")
 
 
+def _thread_dependent(module: str, params: dict) -> bool:
+    """CatBoost always, XGBoost with row/column subsampling: trees change with the thread count."""
+    root = module.split(".")[0]
+    if root == "catboost":
+        return True
+    if root == "xgboost":
+        return any(params.get(k) is not None and float(params[k]) < 1.0
+                   for k in ("subsample", "colsample_bytree", "colsample_bylevel", "colsample_bynode"))
+    return False
+
+
 def _params_identity(est) -> tuple:
     params = est.get_params(deep=False)
     rs = params.get("random_state", 0)
     if "random_state" in params and (rs is None or not isinstance(rs, (int,))):
         raise Uncacheable("random_state is not a fixed integer")
-    items = tuple(sorted((k, v) for k, v in params.items() if k not in EXCLUDED_PARAMS))
     cls = type(est)
+    excluded = EXCLUDED_PARAMS
+    if _thread_dependent(cls.__module__, params):  # the thread count is part of the result
+        excluded = EXCLUDED_PARAMS - {"n_jobs", "nthread", "num_threads", "thread_count"}
+    items = tuple(sorted((k, v) for k, v in params.items() if k not in excluded))
     return (f"{cls.__module__}.{cls.__qualname__}", items)
 
 

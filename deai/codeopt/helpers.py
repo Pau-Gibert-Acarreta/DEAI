@@ -160,6 +160,35 @@ def map_values(obj, mapping, *args, **kwargs):
 
 
 # --------------------------------------------------------------------------------------------
+# R5: element-wise string methods once per distinct value
+# --------------------------------------------------------------------------------------------
+
+def str_method(obj, method, *args, **kwargs):
+    """``getattr(obj.str, method)(*args, **kwargs)``, computed once per distinct value.
+
+    Fast path only for a long object-dtype Series without missing values (None and NaN would be
+    merged by factorize but give different outputs) and with mostly repeated values. Each output
+    element is the method applied to an equal input string, so values, dtype, index and name are
+    identical to pandas. Callable arguments (e.g. ``replace(repl=func)``) always use pandas, so a
+    callable is invoked exactly as often as in the original.
+    """
+    pd = _pd()
+    if (not isinstance(obj, pd.Series) or obj.dtype != object or len(obj) < MAP_FAST_MIN_ROWS
+            or any(callable(a) for a in args) or any(callable(v) for v in kwargs.values())):
+        return getattr(obj.str, method)(*args, **kwargs)
+    codes, uniques = pd.factorize(obj)
+    if len(uniques) * 4 > len(obj) or (codes < 0).any():
+        STATS["str_method.fallback"] += 1
+        return getattr(obj.str, method)(*args, **kwargs)
+    small = getattr(pd.Series(uniques, dtype=object).str, method)(*args, **kwargs)
+    if not isinstance(small, pd.Series):
+        STATS["str_method.fallback"] += 1
+        return getattr(obj.str, method)(*args, **kwargs)
+    STATS["str_method.fast"] += 1
+    return pd.Series(small.to_numpy()[codes], index=obj.index, name=obj.name, dtype=small.dtype)
+
+
+# --------------------------------------------------------------------------------------------
 # R7: pandas readers backed by Polars (experimental, validated)
 # --------------------------------------------------------------------------------------------
 

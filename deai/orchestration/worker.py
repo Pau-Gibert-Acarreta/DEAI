@@ -93,7 +93,8 @@ def _setup(config, grants=None, slot=0) -> dict:
             get_grant = _Grant(None, slot, int(p["static_threads"]))
         else:
             get_grant = _Grant(grants, slot, int(p.get("default_threads") or 1))
-        installed += [f"budget:{name}" for name in patches.install_budget_enforcement(get_grant)]
+        # lazy: a wrapper is installed when the pipeline first imports its library
+        installed += [f"budget:{name}" for name in patches.install_budget_enforcement_lazy(get_grant)]
     if p.get("memo"):  # after the budget wrappers, so a memo hit skips the fit entirely
         from deai.orchestration import memo
 

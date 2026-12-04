@@ -104,7 +104,7 @@ def test_rewritten_pipeline_matches_original(tmp_path):
     original.write_text(source, encoding="utf-8")
     new, applied, errors = rewrite_source(source, original)
     assert not errors
-    assert set(applied) == {"R2", "R3", "R4", "R6"}
+    assert set(applied) == {"R2", "R3", "R4", "R5", "R6"}
     assert len(applied["R3"]) == 2  # the mixed-case pattern was left alone
     assert "enable_iterative_imputer" in new and "scipy" not in new  # side-effect import kept
     expected = _run(source, tmp_path, "orig.py")["result"]
@@ -130,3 +130,58 @@ def test_forest_thread_budget_identical_and_restores_n_jobs():
         assert np.array_equal(ref, model.predict(X))
     finally:
         _forest.BaseForest.fit = original_fit
+
+
+# ------------------------------------------------------------------------------------------ R5
+def _str_series(n=30000, seed=1, na=False):
+    rng = np.random.RandomState(seed)
+    pool = [" Heat ", "HOT WATER", "paint/plaster", "Open", "open ", "Fail rat", "ß straße", "Ünïcode", "", "x1"]
+    values = rng.choice(pool, n).astype(object)
+    if na:
+        values[rng.rand(n) < 0.05] = None
+    return pd.Series(values, index=pd.RangeIndex(5, 5 + n), name="col")
+
+
+@pytest.mark.parametrize("method,args,kwargs", [
+    ("contains", ("heat|HOT WATER|rat",), {}), ("contains", ("open",), {"case": False}),
+    ("contains", ("(o)pen",), {"regex": True}), ("contains", ("a/p",), {"regex": False}),
+    ("startswith", ("Op",), {}), ("endswith", (" ",), {}), ("match", (r"\s*[A-Z]",), {}),
+    ("upper", (), {}), ("lower", (), {}), ("casefold", (), {}), ("strip", (), {}), ("title", (), {}),
+    ("replace", ("a", "A"), {"regex": False}), ("replace", (r"\s+", "_"), {"regex": True}),
+    ("len", (), {}), ("slice", (0, 3), {}), ("isdigit", (), {}), ("count", ("e",), {}),
+])
+@pytest.mark.parametrize("na", [False, True])
+def test_str_method_identical(method, args, kwargs, na):
+    s = _str_series(na=na)
+    expected = getattr(s.str, method)(*args, **kwargs)
+    assert _identical(helpers.str_method(s, method, *args, **kwargs), expected)
+
+
+def test_str_method_fallbacks_are_exact():
+    s = _str_series()
+    idx = pd.Index(s.to_numpy())  # Index.str: not a Series -> pandas path
+    assert helpers.str_method(idx, "upper").equals(idx.str.upper())
+    small = s.iloc[:100]
+    assert _identical(helpers.str_method(small, "upper"), small.str.upper())
+    unique = pd.Series([f"v{i}" for i in range(20000)])  # mostly unique -> pandas path
+    assert _identical(helpers.str_method(unique, "upper"), unique.str.upper())
+    calls = []
+    repl = lambda m: calls.append(1) or m.group(0).upper()  # noqa: E731 - callable: pandas path
+    assert _identical(helpers.str_method(s, "replace", "a", repl, regex=True), s.str.replace("a", repl, regex=True))
+    assert len(calls) == 2 * int(s.str.count("a").sum())  # invoked once per match in both calls
+
+
+def test_r5_rewrite_wraps_chains_after_r3(tmp_path):
+    src = textwrap.dedent("""
+        import pandas as pd
+        df = pd.DataFrame({"c": ["a"]})
+        x = df["c"].astype(str).str.strip().str.upper()
+        y = df["c"].str.lower().str.contains("heat")
+        z = df.columns.str.lower()
+        parts = df["c"].str.split(",")
+    """)
+    new, applied, errors = rewrite_source(src, tmp_path / "p.py", ("R3", "R5"))
+    assert not errors and len(applied["R5"]) == 4 and applied["R3"]  # strip, upper, contains, Index.lower
+    assert "str_method(_deai_opt.str_method(df['c'].astype(str), 'strip'), 'upper')" in new
+    assert "str_method(df['c'], 'contains', 'heat', case=False)" in new  # R3 first, then R5
+    assert "split" in new and "'split'" not in new  # list-returning methods are never wrapped

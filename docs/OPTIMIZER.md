@@ -27,12 +27,13 @@ baseline used it. Output: `results.json`, `summary.md`, `pipelines.csv`, `plan.j
 | `R2` | rewrite | `X = pd.read_parquet(..)` + `X = X.sample(..)` → sample in Arrow, convert only sampled rows | same positions via pandas' own sampling code; falls back for stored indexes/unusual args |
 | `R3` | rewrite | `.str.lower().str.contains(p)` → `.str.contains(p, case=False)` (p already lower-case; same for upper) | equal for normal text; Unicode corner cases are caught by validation |
 | `R4` | rewrite | `s.map(dict)` → factorize, map unique keys, gather | each value is produced by mapping its key exactly as pandas does; falls back for non-dict, small or mostly-unique input |
+| `R5` | rewrite | element-wise string methods `E.str.<m>(...)` (contains, upper, strip, replace, ...) are computed once per distinct value and gathered back | every output is the method applied to an equal string; falls back for missing values, short or mostly-unique columns, callable arguments and list-returning methods |
 | `R6` | rewrite | drop unused imports of side-effect-free libraries | nothing used is removed; `sklearn.experimental` etc. are kept |
 | `R7` | library substitution (experimental) | `pd.read_csv` / `pd.read_parquet` served by Polars | every distinct read is compared once with pandas; a mismatch disables Polars for that read |
 | `cache` | cross-pipeline reuse | repeated, expensive reads are stored once as Arrow files and loaded by later pipelines | admitted only after a read-back comparison; key includes file size + mtime + arguments |
 | `warm` | import cache | persistent workers pre-import the trajectory's libraries and run many pipelines | per-pipeline reset of cwd, sys.path, argv, env, warnings, pandas options, trajectory modules |
 | `parallel` | inter-pipeline parallelism | pipelines of a step run concurrently (barrier between steps) | the manifests declare variants independent ("any order or concurrent") |
-| `budget` | intra-pipeline parallelism (live) | all CPU threads are shared by the running tasks via weighted water-filling and re-split whenever a task starts or finishes; heavy calls read their grant when they start (forest fit 1→grant, LightGBM/XGBoost/CatBoost `n_jobs=-1` capped, HistGB OpenMP, CV helpers) | forest fit, LightGBM, XGBoost, CatBoost and HistGB give identical models at any thread count (tested); BLAS is never re-threaded because its results change with the thread count |
+| `budget` | intra-pipeline parallelism (live) | all CPU threads are shared by the running tasks via weighted water-filling and re-split whenever a task starts or finishes; heavy calls read their grant when they start: forest fit `n_jobs` 1/-1 → grant; HistGB OpenMP → grant; a single-threaded LightGBM call (`n_jobs`=1, or default with `OMP_NUM_THREADS=1`) → grant with `force_col_wise=True, deterministic=True`; CV helpers capped | bit-identical predictions at 1, 2, 4 and 12 threads (`tests/codeopt/test_thread_invariance.py`); column-wise LightGBM histograms are built per feature in row order, so the thread count does not change them (row-wise mode changed a tps_dec score 0.8733 → 0.8785 at 12 threads). Never re-threaded: multi-threaded or row-wise LightGBM calls (already thread-dependent), XGBoost (per-thread histogram reduction), CatBoost (trees change with `thread_count`), BLAS (last bits change) |
 | `memo` | intermediate-result reuse | an identical `fit` / `fit_transform` (class + parameters + library versions + data fingerprint) loads the fitted state instead of refitting; concurrent identical fits wait for the first (single-flight) | only calls with a fixed integer `random_state`; a hit loads a fresh copy |
 
 **Read cache, no OOM, nothing hard-coded:** keys are computed at run time. An entry is admitted on
@@ -68,7 +69,7 @@ the makespan for every worker count, with per-step LPT scheduling and barriers. 
 are already multithreaded need their cores, and forests scale with the R1 efficiency measured on
 this laptop. RAM caps the worker count: `workers × peak ≤ 85 % RAM`. At run time a memory guard
 starts a pipeline only if the available RAM covers its expected peak, otherwise it waits.
-LightGBM, XGBoost, CatBoost and HistGB were checked to give identical models at 2 and 12 threads.
+Forest fit, HistGB and single-threaded LightGBM switched to column-wise histograms give identical models at 1, 2, 4 and 12 threads; XGBoost, CatBoost and multi-threaded LightGBM calls are never re-threaded. Any remaining difference is caught by the per-pipeline score check and rolled back.
 BLAS (OpenBLAS) is not capped in either mode: LogisticRegression/Ridge differ by up to 2e-10
 between 1 and 12 BLAS threads.
 
@@ -87,7 +88,7 @@ as overhead). The report states score parity, ranking preservation and the numbe
 
 ## Ablations
 
-`--only R1,parallel` (exactly these), `--enable R7`, `--disable cache`, `--disable memo`,
+`--disable cache,warm,parallel,memo` (code-level only: rewrites + thread budget, one pipeline at a time), `--only R1,parallel` (exactly these), `--enable R7`, `--disable cache`, `--disable memo`,
 `--disable budget` (fixed split), `--no-borrowing`, `--workers 3 --threads 12`.
 For incremental stacking, add options one at a time; for leave-one-out, use `--disable X` on the
 automatic plan.

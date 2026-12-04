@@ -34,13 +34,22 @@ def install_thread_budget(threads: int) -> bool:
 
 # --------------------------------------------------------------------------------------------
 # Live thread budget: every heavy call reads the worker's current grant when it starts.
-# Only libraries verified to give identical results at any thread count are steered (forests,
-# LightGBM, XGBoost, CatBoost, HistGradientBoosting, joblib CV helpers). BLAS is left alone:
-# OpenBLAS/MKL results change in the last bits with the thread count.
+# Only calls whose results do not depend on the thread count are steered
+# (tests/codeopt/test_thread_invariance.py; any remaining difference is caught by the rollback):
+#   * RandomForest/ExtraTrees fit (trees are independent): n_jobs 1/None -> grant, -1 -> grant,
+#     k -> min(k, grant)
+#   * HistGradientBoosting: OpenMP limited to the grant (per-feature histograms)
+#   * LightGBM: only a single-threaded call (num_threads/n_jobs=1, or default with
+#     OMP_NUM_THREADS=1) is raised to the grant, together with force_col_wise=True and
+#     deterministic=True. Column-wise histograms are built per feature in row order, so they are
+#     the same at any thread count; the default row-wise mode merges per-thread partial histograms
+#     and changed a tps_dec score (0.8733 -> 0.8785 at 12 threads). Multi-threaded calls and calls
+#     with force_row_wise are left exactly as written (their result already depends on the count).
+#   * XGBoost, CatBoost: never (per-thread histogram reduction / sampling RNG; trees change)
+#   * BLAS (OpenBLAS/MKL): never (results change in the last bits with the thread count)
 # --------------------------------------------------------------------------------------------
 
 _LGB_THREAD_KEYS = ("num_threads", "num_thread", "nthread", "nthreads", "n_jobs")
-_XGB_THREAD_KEYS = ("nthread", "n_jobs")
 
 
 def _capped(requested, grant: int) -> int:
@@ -63,13 +72,70 @@ def install_budget_enforcement(get_grant) -> list[str]:
     """Install grant-aware wrappers for every library that is importable; return their names."""
     installed = []
     for name, installer in (("sklearn_forest", _forest), ("sklearn_hgb", _hgb), ("sklearn_cv", _cv),
-                            ("lightgbm", _lightgbm), ("xgboost", _xgboost), ("catboost", _catboost)):
+                            ("lightgbm", _lightgbm)):
         try:
             if installer(get_grant):
                 installed.append(name)
         except (ImportError, AttributeError):  # library absent, or an internal API changed
             continue
     return installed
+
+
+# Installing eagerly would import sklearn, LightGBM and XGBoost in every fresh worker: 5-7 s per
+# pipeline, even if the pipeline never uses them. The lazy variant waits for the library's import.
+def install_budget_enforcement_lazy(get_grant) -> list[str]:
+    """Like :func:`install_budget_enforcement`, but each wrapper is installed right after its
+    library is first imported (inside the import statement, so even ``from lightgbm import train``
+    binds the wrapped function). Returns the wrappers that were installable immediately."""
+    import builtins
+    import sys
+
+    pending = {name: (trigger, installer) for name, trigger, installer in _lazy_targets()}
+    installed = []
+
+    def try_install():
+        for name in [n for n, (trigger, _) in pending.items() if trigger in sys.modules]:
+            _trigger, installer = pending[name]
+            try:
+                if installer(get_grant):
+                    installed.append(name)
+                del pending[name]
+            except (ImportError, AttributeError):  # e.g. partially initialized package: retry later
+                continue
+
+    try_install()
+    if not pending:
+        return installed
+    original_import = builtins.__import__
+    state = {"depth": 0}
+
+    def hooked_import(name, globals=None, locals=None, fromlist=(), level=0):
+        state["depth"] += 1
+        try:
+            module = original_import(name, globals, locals, fromlist, level)
+        finally:
+            state["depth"] -= 1
+        # only after the outermost import statement: the library is fully initialized by then
+        if pending and state["depth"] == 0:
+            state["depth"] += 1  # imports done by the installers do not re-enter
+            try:
+                try_install()
+            finally:
+                state["depth"] -= 1
+            if not pending:
+                builtins.__import__ = original_import  # everything installed: drop the hook
+        return module
+
+    builtins.__import__ = hooked_import
+    return installed
+
+
+def _lazy_targets():
+    """(name, module whose import makes the installer applicable, installer)."""
+    return (("sklearn_forest", "sklearn.ensemble._forest", _forest),
+            ("sklearn_hgb", "sklearn.ensemble._hist_gradient_boosting.gradient_boosting", _hgb),
+            ("sklearn_cv", "sklearn.model_selection._validation", _cv),
+            ("lightgbm", "lightgbm.engine", _lightgbm))
 
 
 def _wrap_once(owner, attr, make):
@@ -158,6 +224,7 @@ def _cv(get_grant) -> bool:
 
 
 def _params_with_threads(params, keys, target_key, grant):
+    """Thread setting for a train() call: the pipeline's request capped to the grant."""
     params = dict(params or {})
     requested = next((params[k] for k in keys if k in params), None)
     for k in keys:
@@ -166,15 +233,40 @@ def _params_with_threads(params, keys, target_key, grant):
     return params
 
 
+def _lgb_single_threaded(params) -> bool:
+    """True if this LightGBM call would run on one thread as written."""
+    import os
+
+    requested = next((params[k] for k in _LGB_THREAD_KEYS if k in params), None)
+    if requested is None or int(requested) == 0:  # LightGBM default: OpenMP's thread count
+        return os.environ.get("OMP_NUM_THREADS", "").strip() == "1"
+    return int(requested) == 1
+
+
+def _lgb_raised(params, grant):
+    """Single-threaded call -> grant threads with column-wise histograms (same trees), else None."""
+    params = dict(params or {})
+    if grant <= 1 or not _lgb_single_threaded(params) or params.get("force_row_wise"):
+        return None
+    for k in _LGB_THREAD_KEYS:
+        params.pop(k, None)
+    params.update(num_threads=grant, force_col_wise=True, deterministic=True)
+    return params
+
+
 def _lightgbm(get_grant) -> bool:
     import lightgbm
     from lightgbm import engine, sklearn as lgb_sklearn
 
     def body(original, grant, args, kwargs):
+        raised = _lgb_raised(args[0] if args else kwargs.get("params"), grant)
+        if raised is None:
+            STATS["lightgbm_train.untouched"] += 1
+            return original(*args, **kwargs)
         if args:
-            args = (_params_with_threads(args[0], _LGB_THREAD_KEYS, "num_threads", grant),) + tuple(args[1:])
+            args = (raised,) + tuple(args[1:])
         else:
-            kwargs["params"] = _params_with_threads(kwargs.get("params"), _LGB_THREAD_KEYS, "num_threads", grant)
+            kwargs["params"] = raised
         STATS["lightgbm_train.threads"] += 1
         return original(*args, **kwargs)
 
@@ -183,44 +275,6 @@ def _lightgbm(get_grant) -> bool:
     lightgbm.train = engine.train
     lgb_sklearn.train = engine.train  # the sklearn API calls train() through its own import
     return changed
-
-
-def _xgboost(get_grant) -> bool:
-    import xgboost
-    from xgboost import sklearn as xgb_sklearn, training
-
-    def body(original, grant, args, kwargs):
-        if args:
-            args = (_params_with_threads(args[0], _XGB_THREAD_KEYS, "nthread", grant),) + tuple(args[1:])
-        else:
-            kwargs["params"] = _params_with_threads(kwargs.get("params"), _XGB_THREAD_KEYS, "nthread", grant)
-        STATS["xgboost_train.threads"] += 1
-        return original(*args, **kwargs)
-
-    changed = _wrap_once(training, "train", _Maker(get_grant, body))
-    xgboost.train = training.train
-    xgb_sklearn.train = training.train
-    return changed
-
-
-def _catboost(get_grant) -> bool:
-    from catboost import core
-
-    def body(original, grant, args, kwargs):
-        self = args[0]
-        params = self._init_params
-        had, old = "thread_count" in params, params.get("thread_count")
-        params["thread_count"] = _capped(old, grant)
-        STATS["catboost_fit.threads"] += 1
-        try:
-            return original(*args, **kwargs)
-        finally:
-            if had:
-                params["thread_count"] = old
-            else:
-                params.pop("thread_count", None)
-
-    return _wrap_once(core.CatBoost, "_fit", _Maker(get_grant, body))
 
 
 # --------------------------------------------------------------------------------------------

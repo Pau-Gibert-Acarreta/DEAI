@@ -9,6 +9,7 @@ preconditions fail at run time) or remove provably unused imports.
 | R2 | ``fuse_read_sample`` | ``X = pd.read_parquet(...)`` directly followed by ``X = X.sample(n/frac, random_state)`` (or the chained form) |
 | R3 | ``case_insensitive_contains`` | ``E.str.lower().str.contains(P)`` → ``E.str.contains(P, case=False)`` (P already lower-case; same for upper) |
 | R4 | ``map_dict`` | ``E.map(A)`` with one non-lambda argument → ``helpers.map_values(E, A)`` |
+| R5 | ``dedup_str_methods`` | ``E.str.<m>(...)`` for element-wise string methods → ``helpers.str_method(E, "<m>", ...)`` (computed once per distinct value) |
 | R6 | ``drop_unused_imports`` | heavy library imports whose bound name is never used |
 """
 
@@ -159,6 +160,37 @@ class MapDict(Rule):
         return node
 
 
+# Element-wise string methods that return one scalar per element (never lists/frames, so the
+# deduplicated result cannot share mutable objects between rows).
+STR_DEDUP_METHODS = {
+    "contains", "startswith", "endswith", "match", "fullmatch", "replace", "count", "find", "rfind",
+    "upper", "lower", "casefold", "swapcase", "title", "capitalize", "strip", "lstrip", "rstrip",
+    "removeprefix", "removesuffix", "len", "slice", "get", "zfill", "pad", "center", "ljust", "rjust",
+    "normalize", "isdigit", "isnumeric", "isdecimal", "isalpha", "isalnum", "isspace", "islower",
+    "isupper", "istitle",
+}
+
+
+class StrDedup(Rule):
+    id, name = "R5", "dedup_str_methods"
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        fn = node.func
+        if not (isinstance(fn, ast.Attribute) and fn.attr in STR_DEDUP_METHODS
+                and isinstance(fn.value, ast.Attribute) and fn.value.attr == "str"):
+            return node
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+            return node
+        target = fn.value.value
+        if isinstance(target, ast.Name) and target.id in self.pd:  # pd.str does not exist; be safe
+            return node
+        self.applied.lines.append(node.lineno)
+        return ast.copy_location(
+            ast.Call(func=_helper("str_method"), args=[target, ast.Constant(fn.attr), *node.args],
+                     keywords=node.keywords), node)
+
+
 class DropUnusedImports(Rule):
     id, name = "R6", "drop_unused_imports"
     uses_helpers = False
@@ -193,4 +225,5 @@ class DropUnusedImports(Rule):
         return node
 
 
-ALL_RULES = {cls.id: cls for cls in (FuseReadSample, CaseInsensitiveContains, MapDict, DropUnusedImports)}
+ALL_RULES = {cls.id: cls for cls in (FuseReadSample, CaseInsensitiveContains, MapDict, StrDedup,
+                                      DropUnusedImports)}
