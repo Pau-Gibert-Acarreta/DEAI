@@ -156,3 +156,22 @@ def test_scheduler_runs_steps_in_parallel_with_isolation(tmp_path, warm):
     step1_end = max(r["end_s"] for r in results.values() if r["step"] == 1)
     assert all(r["start_s"] >= step1_end for r in results.values() if r["step"] == 2)  # barrier
     assert idle_fraction(sched.timeline, 2) is not None
+
+
+def test_scheduler_uses_worker_rss_when_process_listing_is_denied(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from deai.orchestration import scheduler
+
+    process = Mock()
+    process.children.side_effect = PermissionError("process enumeration denied")
+    process.memory_info.return_value = SimpleNamespace(rss=1024)
+    worker = scheduler._Worker.__new__(scheduler._Worker)
+    worker.ps = process
+    if scheduler.psutil is None:
+        monkeypatch.setattr(scheduler, "psutil", SimpleNamespace(
+            AccessDenied=PermissionError, NoSuchProcess=ProcessLookupError,
+        ))
+
+    assert worker.rss_tree() == 1024

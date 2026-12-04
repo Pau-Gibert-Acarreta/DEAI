@@ -27,3 +27,12 @@ runs/
 
 # Local assistant instructions (kept on disk, not in the repo)
 CLAUDE.md
+
+# Local OS files and environment configuration
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# Local course submissions and their generated figures
+/docs/reports/dag-status/

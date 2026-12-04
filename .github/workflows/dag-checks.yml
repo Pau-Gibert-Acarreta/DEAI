@@ -1,0 +1,38 @@
+name: DAG and optimizer checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked
+      - name: Verify the DAG and original optimizer
+        run: uv run --locked python check_dag.py
+      - name: Upload trajectory audits and visualizations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dag-audits
+          path: |
+            runs/dag-verification-*/audit.json
+            runs/dag-verification-*/*/dag.html
+            runs/dag-verification-*/*/dag-plan.json
+          if-no-files-found: ignore

@@ -71,10 +71,10 @@ def _file_signature(path: Path) -> list | None:
             for root, _dirs, files in sorted(os.walk(path)):
                 for name in sorted(files):
                     st = os.stat(os.path.join(root, name))
-                    sig.append([os.path.relpath(os.path.join(root, name), path), st.st_size, st.st_mtime_ns])
+                    sig.append([os.path.relpath(os.path.join(root, name), path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino])
             return sig
         st = path.stat()
-        return [st.st_size, st.st_mtime_ns]
+        return [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
     except OSError:
         return None
 
@@ -138,8 +138,20 @@ def lookup(reader: str, path, kwargs: dict, extra: dict | None = None):
     key = make_key(reader, path, kwargs, extra)
     if key is None:
         return None
-    entry, _hits, _no = _paths(key)
+    return lookup_key(key)
+
+
+def lookup_key(key):
     _count_hit(key)
+    frame = load_key(key)
+    if frame is None:
+        STATS["misses"] += 1
+    return frame
+
+
+def load_key(key):
+    """Retry a lookup without counting another request."""
+    entry = _paths(key)[0]
     if entry.exists():
         t0 = time.perf_counter()
         try:
@@ -154,7 +166,6 @@ def lookup(reader: str, path, kwargs: dict, extra: dict | None = None):
         STATS["hits"] += 1
         STATS["hit_load_s_x1000"] += int((time.perf_counter() - t0) * 1000)
         return frame
-    STATS["misses"] += 1
     return None
 
 
@@ -162,11 +173,16 @@ def store(reader: str, path, kwargs: dict, extra: dict | None, frame, read_secon
     """Admit ``frame`` if the key is frequent and expensive enough; returns True if written."""
     if not CONFIG.enabled:
         return False
-    pd = __import__("pandas")
-    if not isinstance(frame, pd.DataFrame) or read_seconds < CONFIG.min_seconds:
-        return False
     key = make_key(reader, path, kwargs, extra)
     if key is None:
+        return False
+    return store_key(key, frame, read_seconds)
+
+
+def store_key(key, frame, read_seconds: float) -> bool:
+    import pandas as pd
+
+    if not isinstance(frame, pd.DataFrame) or read_seconds < CONFIG.min_seconds:
         return False
     entry, hits, nocache = _paths(key)
     if entry.exists() or nocache.exists():

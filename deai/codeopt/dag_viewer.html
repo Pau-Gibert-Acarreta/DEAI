@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DEAI · Pipeline DAG</title>
+<style>
+:root {
+  color-scheme: dark; --page: #101515; --panel: #151d1d; --line: #2b3b38;
+  --text: #e7eeea; --quiet: #a7bbb4; --mint: #78ebbb; --amber: #ffce8b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--page); font: 15px/1.5 system-ui, sans-serif; }
+main { width: min(1540px, 100%); margin: auto; padding: 38px clamp(16px, 4vw, 60px); }
+header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 18px; }
+h1 { margin: 0; font-size: clamp(32px, 5vw, 62px); line-height: 1.05; letter-spacing: -.05em; }
+p { margin: 8px 0; color: var(--quiet); }
+nav, .filters, .legend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+button, select, input { font: inherit; color: inherit; }
+button, select, input[type=search] { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 8px 12px; }
+button { cursor: pointer; }
+button[aria-pressed=true] { border-color: var(--mint); color: var(--mint); }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+#metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; margin: 24px 0; }
+.stat { padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--quiet); }
+.stat strong { display: block; color: var(--text); font-size: 24px; }
+.filters { margin-bottom: 12px; }
+select { max-width: min(100%, 340px); }
+input[type=search] { flex: 1; min-width: 180px; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(225px, 320px); gap: 14px; }
+#viewport, aside { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+#viewport { overflow: auto; min-height: 440px; max-height: 72vh;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
+aside { padding: 18px; min-width: 0; align-self: start; overflow-wrap: anywhere; }
+h2 { margin: 0 0 10px; font-size: 19px; }
+pre { white-space: pre-wrap; font-size: 12px; padding: 12px; border-radius: 6px; background: var(--page); }
+ul { padding-left: 18px; }
+.legend { color: var(--quiet); font-size: 13px; margin-top: 12px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.dot { height: 8px; width: 8px; border-radius: 50%; background: var(--mint); }
+.dot.fused { background: var(--amber); }
+.edge { fill: none; stroke: #718e83; stroke-width: 1.2; opacity: .8; }
+.node rect { fill: #202c29; stroke: #53766a; }
+.node { cursor: pointer; }
+.node.active rect, .node:hover rect, .node:focus rect { stroke: #fff; stroke-width: 2; }
+.node.reuse rect { stroke: var(--mint); }
+.node.fused rect { stroke: var(--amber); stroke-dasharray: 4 3; }
+.node text { fill: var(--text); font: 600 13px system-ui, sans-serif; pointer-events: none; }
+.node .subtitle { fill: var(--quiet); font-weight: 400; font-size: 11px; }
+#empty { padding: 20px; }
+@media (max-width: 760px) { .workspace { grid-template-columns: 1fr; } #viewport { min-height: 300px; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>Pipeline DAG</h1><p id="subtitle"></p></div>
+  <nav aria-label="Graph view">
+    <button id="planned" aria-pressed="true">Planned graph</button>
+    <button id="observed" aria-pressed="false" hidden>Observed graph</button>
+  </nav>
+</header>
+<section id="metrics" aria-label="Graph metrics"></section>
+<div class="filters">
+  <select id="pipeline" aria-label="Filter by pipeline"></select>
+  <input id="query" type="search" aria-label="Search nodes" placeholder="Search operators or arguments">
+  <label><input id="shared" type="checkbox"> Shared only</label>
+</div>
+<div class="workspace">
+  <section id="viewport" aria-label="Dependency graph" tabindex="0">
+    <svg id="graph" role="group" aria-label="Operator dependencies"></svg>
+    <p id="empty" hidden>No matching operators.</p>
+  </section>
+  <aside id="details" aria-live="polite"></aside>
+</div>
+<div class="legend">
+  <span><i class="dot"></i><span id="reuse-label"></span></span>
+  <span><i class="dot fused"></i><span id="fuse-label"></span></span>
+  <span id="visible" role="status"></span>
+</div>
+</main>
+<script>
+"use strict";
+const data = /* GRAPH_DATA */ null;
+const el = (id) => document.getElementById(id);
+const svg = (name, attrs = {}) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+};
+const add = (parent, tag, text) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+};
+const tail = (path) => path?.split(/[\\/]/).at(-1) || "";
+let mode = "plan";
+let selected = null;
+const active = () => data[mode];
+const consumers = (node) => mode === "plan"
+  ? [...new Set(node.sites.map((i) => {
+    const site = data.plan.sites[i];
+    return tail(site.trajectory) + " / " + site.pipeline;
+  }))] : node.pipelines;
+const pipelineCount = (node) => mode === "plan" ? node.pipeline_count : node.pipelines.length;
+
+function showDetails(node) {
+  const panel = el("details");
+  panel.replaceChildren();
+  add(panel, "h2", node.operation);
+  add(panel, "p", mode === "plan" ? node.decision
+    : `${node.computations} computations · ${node.hits} hits · ${node.stores} stores`);
+  if (mode === "plan" && node.physical_operator) add(panel, "p", "Physical operator · " + node.physical_operator);
+  if (mode === "plan" && node.estimated_repeat_s != null) {
+    add(panel, "p", `Profile estimate · ${node.estimated_repeat_s.toFixed(3)} s of repeated work`);
+  }
+  if (mode === "plan" && node.symbolic) add(panel, "p", "Arguments include runtime-bound expressions.");
+  if (mode === "runtime") {
+    add(panel, "p", `${node.fused} fused · ${node.elided} elided · ${node.pruned} upstream skips`);
+    add(panel, "p", `${node.compute_s.toFixed(3)} s computing · ${node.load_s.toFixed(3)} s loading`);
+  }
+  add(panel, "pre", JSON.stringify(node.path ? {path: node.path, ...node.arguments} : node.arguments, null, 2));
+  add(panel, "h2", "Consumers");
+  const list = add(panel, "ul", "");
+  for (const name of consumers(node)) add(list, "li", name);
+  if (mode === "plan") {
+    add(panel, "h2", "Source locations");
+    const locations = add(panel, "ul", "");
+    for (const index of node.sites) {
+      const site = data.plan.sites[index];
+      add(locations, "li", `${tail(site.trajectory)}/${site.file}:${site.line}`);
+    }
+  }
+}
+
+function render() {
+  const nodes = active().nodes;
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const query = el("query").value.trim().toLowerCase();
+  const pipeline = el("pipeline").value;
+  const matches = nodes.filter((node) =>
+    (!pipeline || consumers(node).includes(pipeline)) &&
+    (!el("shared").checked || pipelineCount(node) > 1) &&
+    (!query || JSON.stringify([node.operation, node.path, node.arguments]).toLowerCase().includes(query)));
+  const visible = new Set();
+  function include(id) {
+    if (visible.has(id) || !byId.has(id)) return;
+    visible.add(id);
+    byId.get(id).parents.forEach(include);
+  }
+  matches.slice(0, 100).forEach((node) => include(node.id));
+  const graph = el("graph");
+  graph.replaceChildren();
+  el("empty").hidden = visible.size > 0;
+  graph.style.display = visible.size ? "block" : "none";
+  el("visible").textContent = `${visible.size} nodes shown · ${matches.length} matches`
+    + (matches.length > 100 ? " · filter to see more" : "");
+  if (!visible.size) {
+    el("details").replaceChildren();
+    add(el("details"), "p", "Adjust the filters to inspect an operator.");
+    return;
+  }
+  const depth = new Map();
+  function level(id) {
+    if (!depth.has(id)) {
+      const parents = byId.get(id).parents.filter((parent) => visible.has(parent));
+      depth.set(id, parents.length ? 1 + Math.max(...parents.map(level)) : 0);
+    }
+    return depth.get(id);
+  }
+  const columns = new Map();
+  for (const id of visible) {
+    const col = level(id);
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(id);
+  }
+  const positions = new Map();
+  for (const [col, ids] of columns) {
+    ids.forEach((id, row) => positions.set(id, [28 + 220 * col, 24 + 74 * row]));
+  }
+  const width = 60 + 220 * columns.size;
+  const height = 36 + 74 * Math.max(...[...columns.values()].map((ids) => ids.length));
+  graph.setAttribute("width", width);
+  graph.setAttribute("height", height);
+  graph.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const defs = svg("defs");
+  const arrow = svg("marker", {id: "arrow", viewBox: "0 0 8 8", refX: 7, refY: 4,
+    markerWidth: 6, markerHeight: 6, orient: "auto"});
+  arrow.append(svg("path", {d: "M0 0 L8 4 L0 8 Z", fill: "#718e83"}));
+  defs.append(arrow);
+  graph.append(defs);
+  for (const [id, [x, y]] of positions) {
+    for (const parent of byId.get(id).parents) {
+      if (!positions.has(parent)) continue;
+      const [px, py] = positions.get(parent);
+      graph.append(svg("path", {class: "edge", "marker-end": "url(#arrow)",
+        d: `M ${px + 174} ${py + 26} C ${px + 197} ${py + 26}, ${x - 23} ${y + 26}, ${x} ${y + 26}`}));
+    }
+  }
+  if (!visible.has(selected)) selected = matches[0].id;
+  const groups = new Map();
+  for (const [id, [x, y]] of positions) {
+    const node = byId.get(id);
+    const reuse = mode === "plan" ? node.materialize : node.hits > 0;
+    const fused = mode === "plan" ? node.decision.startsWith("Fuse") : node.fused > 0 || node.elided > 0;
+    const group = svg("g", {class: `node${reuse ? " reuse" : ""}${fused ? " fused" : ""}`,
+      transform: `translate(${x} ${y})`, tabindex: 0, role: "button", "aria-label": node.operation});
+    group.classList.toggle("active", id === selected);
+    group.append(svg("rect", {width: 174, height: 52, rx: 7}));
+    const title = svg("text", {x: 12, y: 21});
+    title.textContent = node.operation;
+    const subtitle = svg("text", {x: 12, y: 40, class: "subtitle"});
+    subtitle.textContent = mode === "plan" ? `${pipelineCount(node)} pipelines · fan-out ${node.fanout}`
+      : `${node.hits} hits · ${node.computations} computations`;
+    group.append(title, subtitle);
+    const selectNode = () => {
+      groups.get(selected)?.classList.remove("active");
+      selected = id;
+      group.classList.add("active");
+      showDetails(node);
+    };
+    group.addEventListener("click", selectNode);
+    group.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectNode();
+      }
+    });
+    groups.set(id, group);
+    graph.append(group);
+  }
+  showDetails(byId.get(selected));
+}
+
+function switchMode(next) {
+  mode = next;
+  selected = null;
+  el("planned").setAttribute("aria-pressed", mode === "plan");
+  el("observed").setAttribute("aria-pressed", mode === "runtime");
+  const select = el("pipeline");
+  select.replaceChildren();
+  const all = add(select, "option", "All pipelines");
+  all.value = "";
+  const names = [...new Set(active().nodes.flatMap(consumers))].sort();
+  for (const name of names) add(select, "option", name);
+  const metrics = el("metrics");
+  metrics.replaceChildren();
+  const graph = active();
+  const values = mode === "plan"
+    ? [["Operators", graph.nodes.length], ["Shared operators", graph.shared_nodes],
+       ["Fused nodes", graph.fused_nodes], ["Elided operators", graph.elided_operations],
+       ["Sample/index fusions", graph.sample_index_fusions],
+       ["BBL/filter fusions", graph.fuse_bbl_filter ?? 0], ["Date/filter fusions", graph.fuse_date_filter ?? 0], ["Copies skipped", graph.cow_filter ?? 0]]
+    : [["Operators", graph.nodes.length], ["Cache hits", graph.cache_hits],
+       ["Upstream skips", graph.read_dependencies_skipped], ["Elided operators", graph.elided_operations],
+       ["Sample/index fusions", graph.sample_index_fusions], ["Parquet pushdowns", graph.parquet_pushdowns],
+       ["Coalesced cache hits", graph.single_flight_hits ?? 0],
+       ["BBL/filter fusions", graph.fuse_bbl_filter ?? 0], ["Date/filter fusions", graph.fuse_date_filter ?? 0], ["Copies skipped", graph.cow_filter ?? 0]];
+  if (mode === "runtime" && data.metrics) {
+    values.push(["Score parity", data.metrics.score_parity == null ? "—" : data.metrics.score_parity ? "Yes" : "No"]);
+    values.push(["Wall-time speedup", data.metrics.speedup == null ? "—" : `${data.metrics.speedup.toFixed(2)}×`]);
+  }
+  for (const [label, value] of values) {
+    const card = add(metrics, "div", "");
+    card.className = "stat";
+    add(card, "strong", String(value));
+    add(card, "span", label);
+  }
+  el("subtitle").textContent = mode === "plan"
+    ? "Enabled passes · " + (data.plan.passes.join(", ") || "none")
+    : "Measured worker activity · " + data.runtime.trajectory;
+  el("reuse-label").textContent = mode === "plan" ? "Cache candidate" : "Cache hit";
+  el("fuse-label").textContent = mode === "plan" ? "Fused into downstream operator" : "Fused or elided";
+  render();
+}
+
+el("observed").hidden = !data.runtime;
+el("planned").addEventListener("click", () => switchMode("plan"));
+el("observed").addEventListener("click", () => switchMode("runtime"));
+for (const id of ["pipeline", "query", "shared"]) el(id).addEventListener("input", render);
+switchMode("plan");
+</script>
+</body>
+</html>
