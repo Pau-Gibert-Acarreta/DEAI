@@ -1,27 +1,21 @@
-import sys
-from pathlib import Path
-import ast 
+import ast
 import hashlib
+import json
 import re
+import sys
 from collections import defaultdict
-import json 
+from pathlib import Path
 
-#Static analysis of the generated pipelines
-
+# class names that end like this are counted as models
 MODEL_ENDINGS = ("Classifier", "Regressor", "Regression", "Ridge", "Lasso", "ElasticNet", "SVC", "SVR", "NB")
 
-#Computing fingerprints of the pipelines to check duplicates/variablitiy of the whole script.
+
 def md5(data):
     return hashlib.md5(data).hexdigest()
 
-#Comparing the fingerprints of the core logic of the pipelines.
-def tree_fingerprint(file):
-    tree = ast.parse(file.read_text())
-    return md5(ast.dump(tree).encode())
 
-#Comapring the used libraries among pipelines
-def libraries_used(file):
-    tree = ast.parse(file.read_text())
+# Libraries imported by the pipeline
+def libraries_used(tree):
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -31,7 +25,8 @@ def libraries_used(file):
             found.add(node.module.split(".")[0])
     return found
 
-#Checks the name of the model used in the pipeline.
+
+# Name of the function or class that is being called
 def call_name(node):
     func = node.func
     if isinstance(func, ast.Name):
@@ -40,73 +35,101 @@ def call_name(node):
         return func.attr
     return ""
 
-#Checks the model name and the parameters.
-def models_used(file):
-    tree = ast.parse(file.read_text())
+
+# Models created in the pipeline, with their parameters
+def models_used(tree):
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = call_name(node)
             if name.endswith(MODEL_ENDINGS):
                 settings = {kw.arg: ast.unparse(kw.value) for kw in node.keywords}
-                found.append((name, settings))
-    
+                found.append({"model": name, "settings": settings})
     return found
 
-#Groups the pipelines with the same md5 fingerprints.
-def print_groups(title, groups, show_key=False):
-    print(f"\n{title}")
-    found = False
-    for key,names in groups.items():
-        if len(names) > 1:
-            found = True
-            print("  ", key, names) if show_key else print("  ", names)
-    if not found:
-        print("  none")
-            
-#Groups the pipelines with the same score.        
-def score_groups(folder, digits = 6):
-    for path in (folder/"scores.json", folder/"results"/"summary.json"):
-        if path.exists():
-            results = json.loads(path.read_text())
-            break
-    else:
-        print("\nNo scores found (expected scores.json or results/summary.json).")
-        return
-        
+
+# AIDE nodes are named node_<step>_<score>.py, so the score can be read from the name
+def score_from_name(name):
+    match = re.search(r"_(\d+\.\d+)\.py$", name)
+    return float(match.group(1)) if match else None
+
+
+def analyze_file(file):
+    text = file.read_text()
+    info = {
+        "lines": len(text.splitlines()),
+        "md5": md5(file.read_bytes()),
+        "name_score": score_from_name(file.name),
+    }
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        info["status"] = "failed"
+        info["error"] = "could not parse"
+        return info
+    models = models_used(tree)
+    info["status"] = "ok"
+    # fingerprint of the code structure; comments and formatting are ignored
+    info["ast_md5"] = md5(ast.dump(tree).encode())
+    info["libraries"] = sorted(libraries_used(tree))
+    info["models"] = sorted({m["model"] for m in models})
+    info["model_settings"] = models
+    return info
+
+
+# For every pipeline, lists the other pipelines that have the same value for `key`
+def add_groups(results, key, field):
     groups = defaultdict(list)
-    for result in results:
-        if result["score"] is not None:
-            groups[round(result["score"], digits)].append(result["pipeline_id"])
-    
-    print_groups("Pipelines with the same score:", groups, show_key=True)  
-            
-    
+    for name, info in results.items():
+        if info.get(key) is not None:
+            groups[info[key]].append(name)
+    for name, info in results.items():
+        others = [n for n in groups.get(info.get(key), []) if n != name]
+        info[field] = sorted(others)
+
+
+def format_table(results):
+    lines = [f"{'pipeline':45s} {'status':8s} {'lines':>6s}  models | libraries"]
+    for name, r in results.items():
+        if r["status"] == "ok":
+            lines.append(f"{name:45s} {r['status']:8s} {r['lines']:6d}  "
+                         f"{','.join(r['models']) or '-'} | {','.join(r['libraries'])}")
+        else:
+            lines.append(f"{name:45s} {r['status']:8s} {r['lines']:6d}  {r.get('error', '')}")
+    for title, field in (("Byte-identical files", "same_file_as"),
+                         ("Same code after ignoring comments and formatting", "same_code_as"),
+                         ("Same score in the file name", "same_score_as")):
+        lines.append(f"\n{title}:")
+        shown = {tuple(sorted([n] + r[field])) for n, r in results.items() if r.get(field)}
+        for group in sorted(shown):
+            lines.append(f"   {list(group)}")
+        if not shown:
+            lines.append("   none")
+    return "\n".join(lines)
+
 
 def main():
     folder = Path(sys.argv[1])
-    files = sorted(folder.glob("*.py"))
-    print(f"{len(files)} pipeline files in {folder}\n")
-    
-    exact = defaultdict(list)
-    same_code = defaultdict(list)
-    
-    for file in files:
-        exact[md5(file.read_bytes())].append(file.name)
-        line_count = len(file.read_text().splitlines())
-        
-        try:
-            same_code[tree_fingerprint(file)].append(file.name)
-            libraries = ",".join(sorted(libraries_used(file)))
-            models = ",".join(sorted({name for name, _ in models_used(file)}))
-        except SyntaxError:
-            print(f"{file.name:45s} {line_count:4d} lines  (could not parse)")
-            continue
-        
-        print(f"{file.name:45s} {line_count:4d} lines  models: {models or '-'}  | libraries: {libraries}")
-    
-    print_groups("Byte-identical files:", exact)
-    print_groups("Same code after ignoring comments and formatting:", same_code)
-    score_groups(folder)
+    pattern = sys.argv[2] if len(sys.argv) > 2 else "*.py"
+
+    results = {}
+    for pipeline in sorted(folder.glob(pattern)):
+        results[pipeline.name] = analyze_file(pipeline)
+
+    add_groups(results, "md5", "same_file_as")
+    add_groups(results, "ast_md5", "same_code_as")
+    add_groups(results, "name_score", "same_score_as")
+
+    out_path = folder / "analysis_static.json"
+    out_path.write_text(json.dumps(results, indent=2))
+
+    table = format_table(results)
+    table_path = folder / "analysis_static.txt"
+    table_path.write_text(table + "\n")
+
+    print(table)
+    print(f"\nSaved to {out_path} and {table_path}")
+
+
 if __name__ == "__main__":
     main()

@@ -212,15 +212,16 @@ def run_one(pipeline, workdir, timeout):
     return result
 
 
-def print_table(results, raw_cols):
-    print(f"\nRaw columns in train.csv: {raw_cols}\n")
-    print(f"{'pipeline':42s} {'status':8s} {'total_s':>8s} {'fit_s':>8s} {'other_s':>8s} {'width':>6s} {'score':>8s}")
+def format_table(results, raw_cols):
+    lines = [f"Raw columns in train.csv: {raw_cols}\n",
+             f"{'pipeline':42s} {'status':8s} {'total_s':>8s} {'fit_s':>8s} {'other_s':>8s} {'width':>6s} {'score':>8s}"]
     for name, r in results.items():
         if r["status"] == "ok":
-            print(f"{name:42s} {r['status']:8s} {r['total_seconds']:8.1f} {r['fit_seconds']:8.1f} "
-                  f"{r['other_seconds']:8.1f} {str(r['final_width']):>6s} {str(r['printed_score']):>8s}")
+            lines.append(f"{name:42s} {r['status']:8s} {r['total_seconds']:8.1f} {r['fit_seconds']:8.1f} "
+                         f"{r['other_seconds']:8.1f} {str(r['final_width']):>6s} {str(r['printed_score']):>8s}")
         else:
-            print(f"{name:42s} {r['status']:8s} {r.get('error', '')}")
+            lines.append(f"{name:42s} {r['status']:8s} {r.get('error', '')}")
+    return "\n".join(lines)
 
 
 def main():
@@ -239,7 +240,11 @@ def main():
         results[pipeline.name] = run_one(pipeline, workdir, timeout)
         out_path.write_text(json.dumps(results, indent=2))
 
-    print_table(results, raw_columns(workdir))
+    table = format_table(results, raw_columns(workdir))
+    table_path = folder / "analysis_dynamic.txt"
+    table_path.write_text(table + "\n")
+    print("\n" + table)
+    print(f"\nSaved to {out_path} and {table_path}")
 
 
 if __name__ == "__main__":
