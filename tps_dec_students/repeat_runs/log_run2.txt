@@ -1,0 +1,111 @@
+Step 1: Logistic regression: regularization strength and penalty type
+Fold 1 accuracy: 0.922000
+Fold 2 accuracy: 0.920188
+Fold 3 accuracy: 0.924438
+Fold 4 accuracy: 0.921813
+Fold 5 accuracy: 0.923875
+Final Validation Score: 0.922462
+Fold 1 accuracy: 0.922687
+Fold 2 accuracy: 0.920188
+Fold 3 accuracy: 0.924687
+Fold 4 accuracy: 0.921813
+Fold 5 accuracy: 0.924250
+Final Validation Score: 0.922725
+Fold 1 accuracy: 0.913250
+Fold 2 accuracy: 0.913625
+Fold 3 accuracy: 0.913813
+Fold 4 accuracy: 0.913687
+Fold 5 accuracy: 0.914750
+Final Validation Score: 0.913825
+Step 2: Logistic regression: depth of feature engineering
+Fold 1 accuracy: 0.922312
+Fold 2 accuracy: 0.920312
+Fold 3 accuracy: 0.924937
+Fold 4 accuracy: 0.922687
+Fold 5 accuracy: 0.923813
+Final Validation Score: 0.922813
+Fold 1 accuracy: 0.922625
+Fold 2 accuracy: 0.920562
+Fold 3 accuracy: 0.924562
+Fold 4 accuracy: 0.922063
+Fold 5 accuracy: 0.924188
+Final Validation Score: 0.922800
+Fold 1 accuracy: 0.934750
+Fold 2 accuracy: 0.927250
+Fold 3 accuracy: 0.931250
+Fold 4 accuracy: 0.931063
+Fold 5 accuracy: 0.931688
+Final Validation Score: 0.931200
+Fold 1 accuracy: 0.935813
+Fold 2 accuracy: 0.929500
+Fold 3 accuracy: 0.932813
+Fold 4 accuracy: 0.935562
+Fold 5 accuracy: 0.934125
+Final Validation Score: 0.933562
+Fold 1 accuracy: 0.937625
+Fold 2 accuracy: 0.929125
+Fold 3 accuracy: 0.933625
+Fold 4 accuracy: 0.935688
+Fold 5 accuracy: 0.934375
+Final Validation Score: 0.934087
+Step 3: Different models
+Fold 1 Accuracy: 0.942937
+Fold 2 Accuracy: 0.941688
+Fold 3 Accuracy: 0.942312
+Fold 4 Accuracy: 0.941375
+Fold 5 Accuracy: 0.944625
+Final Validation Score: 0.942588
+Fold 1 Accuracy: 0.938438
+Fold 2 Accuracy: 0.935375
+Fold 3 Accuracy: 0.939750
+Fold 4 Accuracy: 0.935813
+Fold 5 Accuracy: 0.939750
+Final Validation Score: 0.937825
+Fold 1 Accuracy: 0.937937
+Fold 2 Accuracy: 0.938500
+Fold 3 Accuracy: 0.916375
+Fold 4 Accuracy: 0.939813
+Fold 5 Accuracy: 0.937937
+Final Validation Score: 0.934113
+Fold 1 Accuracy: 0.929188
+Fold 2 Accuracy: 0.932375
+Fold 3 Accuracy: 0.929250
+Fold 4 Accuracy: 0.930688
+Fold 5 Accuracy: 0.929562
+Final Validation Score: 0.930212
+Step 4: Tree ensembles: number of members
+Final Validation Score: 0.948488
+Final Validation Score: 0.957375
+Final Validation Score: 0.958700
+Final Validation Score: 0.958963
+Step 5: LightGBM with feature selection: selector type and size.
+Final Validation Score: 0.919312
+Final Validation Score: 0.882825
+Final Validation Score: 0.908963
+Final Validation Score: 0.923138
+Final Validation Score: 0.920312
+Final Validation Score: 0.913075
+------------------------------------------------------------
+Ranking by pooled out-of-fold accuracy (higher is better)
+ 1  pipeline_4_4  0.958963
+ 2  pipeline_4_3  0.958700
+ 3  pipeline_4_2  0.957375
+ 4  pipeline_4_1  0.948488
+ 5  pipeline_3_1  0.942588
+ 6  pipeline_3_2  0.937825
+ 7  pipeline_3_3  0.934113
+ 8  pipeline_2_5  0.934087
+ 9  pipeline_2_4  0.933562
+10  pipeline_2_3  0.931200
+11  pipeline_3_4  0.930212
+12  pipeline_5_4  0.923138
+13  pipeline_2_1  0.922813
+14  pipeline_2_2  0.922800
+15  pipeline_1_2  0.922725
+16  pipeline_1_1  0.922462
+17  pipeline_5_5  0.920312
+18  pipeline_5_1  0.919312
+19  pipeline_1_3  0.913825
+20  pipeline_5_6  0.913075
+21  pipeline_5_3  0.908963
+22  pipeline_5_2  0.882825

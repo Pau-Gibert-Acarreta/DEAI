@@ -1,0 +1,212 @@
+{
+  "name": "home_credit_students",
+  "schema_version": 2,
+  "execution": {
+    "step_order": "ascending; barrier between steps",
+    "within_step": "independent; any order or concurrent",
+    "artifact_dependencies": "none; every script is standalone",
+    "winner_selection": "none; replay all fixed candidates"
+  },
+  "evaluation": {
+    "metric": "pooled out-of-fold ROC AUC",
+    "maximize": true,
+    "splitter": "StratifiedKFold",
+    "n_splits": 5,
+    "shuffle": true,
+    "random_state": 42,
+    "data": "original full lake; application_train is sampled by applicant after reading and the other tables are filtered to the sampled applicants; settings.py controls fraction and seed",
+    "ranking_ties": "equal scores share rank"
+  },
+  "steps": [
+    {
+      "step": 1,
+      "name": "Number of joined tables and feature engineering",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_1_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_3.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_4.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "name": "Native categorical handling and deeper feature engineering",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_2_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_2_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_2_3.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "Seven-model rank ensemble on all tables and native categorical handling",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_3_1.py",
+          "artifact_dependencies": []
+        },
+
+        {
+          "file": "pipeline_3_2.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "name": "Recency and category-count features with fail-safe fitting",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_4_1.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "name": "From a single XGBoost to a three-model GBM ensemble",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_5_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_2.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+
+    {
+      "step": 6,
+      "name": "Three vs. five ensemble members",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_6_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_6_2.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 7,
+      "name": "PyTorch MLP on all-table features",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_7_1.py",
+          "artifact_dependencies": []
+        }
+         
+      ]
+    },
+    {
+      "step": 8,
+      "name": "Single LightGBM on all seven tables",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_8_1.py",
+          "artifact_dependencies": []
+        }
+         
+      ]
+    },
+    {
+      "step": 9,
+      "name": "Nystroem RBF features with logistic regression",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_9_1.py",
+          "artifact_dependencies": []
+        }
+         
+      ]
+    },
+    {
+      "step": 10,
+      "name": "Four-model rank ensemble with loan-level profiles",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_10_1.py",
+          "artifact_dependencies": []
+        }
+         
+      ]
+    },
+    {
+      "step": 11,
+      "name": "Scikit-learn gradient boosting on 7-table features",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_11_1.py",
+          "artifact_dependencies": []
+        }
+         
+      ]
+    },
+    {
+      "step": 12,
+      "name": "Delinquency streak features on a learned-weight ensemble",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_12_1.py",
+          "artifact_dependencies": []
+        },
+
+        {
+          "file": "pipeline_12_2.py",
+          "artifact_dependencies": []
+        }
+      ]
+    }
+  ]
+}

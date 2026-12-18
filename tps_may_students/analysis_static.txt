@@ -1,0 +1,83 @@
+66 pipeline files in tps_may_students/candidates
+
+run2_step00_auc_0.9211.py                      107 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run2_step01_auc_0.9398.py                      127 lines  models: -  | libraries: lightgbm,numpy,pandas,re,sklearn,warnings
+run2_step04_auc_0.9490.py                      132 lines  models: -  | libraries: numpy,pandas,sklearn,warnings,xgboost
+run2_step05_auc_0.9206.py                      116 lines  models: CatBoostClassifier  | libraries: catboost,numpy,pandas,sklearn
+run2_step06_auc_0.8355.py                      121 lines  models: ExtraTreesClassifier  | libraries: numpy,pandas,sklearn,warnings
+run2_step09_auc_0.9259.py                      106 lines  models: HistGradientBoostingClassifier  | libraries: collections,numpy,pandas,sklearn
+run2_step11_auc_0.9309.py                      122 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run2_step12_auc_0.9536.py                      151 lines  models: -  | libraries: numpy,pandas,sklearn,warnings,xgboost
+run2_step13_auc_0.9554.py                      206 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step15_auc_0.9560.py                      219 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step16_auc_0.9557.py                      225 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step17_auc_0.9572.py                      235 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step18_auc_0.9327.py                      167 lines  models: -  | libraries: collections,numpy,pandas,sklearn,xgboost
+run2_step19_auc_0.9272.py                      119 lines  models: -  | libraries: numpy,pandas,sklearn,string,xgboost
+run2_step20_auc_0.9560.py                      252 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step22_auc_0.6799.py                      119 lines  models: HistGradientBoostingClassifier  | libraries: numpy,pandas,sklearn
+run2_step24_auc_0.9291.py                      171 lines  models: -  | libraries: numpy,pandas,sklearn,xgboost
+run2_step25_auc_0.9591.py                      281 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step26_auc_0.9602.py                      320 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step28_auc_0.9602.py                      320 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step29_auc_0.9595.py                      378 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step30_auc_0.9483.py                      151 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,sklearn
+run2_step31_auc_0.9602.py                      320 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step32_auc_0.9602.py                      320 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step33_auc_0.9600.py                      348 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step34_auc_0.9602.py                      320 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step35_auc_0.9601.py                      355 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step36_auc_0.9619.py                      368 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step37_auc_0.9619.py                      368 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step38_auc_0.9640.py                      410 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run2_step39_auc_0.9640.py                      410 lines  models: -  | libraries: collections,numpy,pandas,sklearn,warnings,xgboost
+run4_step04_auc_0.8923.py                      144 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step05_auc_0.9042.py                      157 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step07_auc_0.9046.py                      151 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step08_auc_0.8944.py                      157 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step09_auc_0.9045.py                      207 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step10_auc_0.9075.py                      152 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step12_auc_0.8963.py                      126 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step13_auc_0.9076.py                      173 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step14_auc_0.9077.py                      129 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn
+run4_step15_auc_0.8955.py                      178 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step18_auc_0.8951.py                      137 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step19_auc_0.9273.py                      149 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step20_auc_0.9033.py                      155 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step24_auc_0.9078.py                      213 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step25_auc_0.9095.py                      180 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step26_auc_0.9086.py                      148 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step27_auc_0.9072.py                      156 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step29_auc_0.8717.py                      110 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,scipy,sklearn,warnings
+run4_step30_auc_0.8525.py                      205 lines  models: RandomForestClassifier  | libraries: numpy,pandas,sklearn,warnings
+run4_step31_auc_0.8129.py                      187 lines  models: ExtraTreesClassifier  | libraries: numpy,pandas,sklearn,warnings
+run4_step32_auc_0.8940.py                      148 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run4_step34_auc_0.9372.py                      173 lines  models: -  | libraries: lightgbm,numpy,pandas,scipy,sklearn,warnings
+run5_step00_auc_0.9717.py                      213 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step01_auc_0.9690.py                      177 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step04_auc_0.9349.py                      155 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step06_auc_0.9391.py                      189 lines  models: -  | libraries: lightgbm,numpy,pandas,scipy,sklearn,warnings
+run5_step07_auc_0.9014.py                      240 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step08_auc_0.9398.py                      234 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step10_auc_0.9681.py                      181 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step14_auc_0.9696.py                      138 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step17_auc_0.9361.py                      201 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step22_auc_0.9419.py                      210 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step24_auc_0.9419.py                      244 lines  models: LGBMClassifier  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step26_auc_0.9423.py                      170 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+run5_step28_auc_0.9402.py                      238 lines  models: -  | libraries: lightgbm,numpy,pandas,sklearn,warnings
+
+Byte-identical files:
+   ['run2_step26_auc_0.9602.py', 'run2_step28_auc_0.9602.py', 'run2_step31_auc_0.9602.py', 'run2_step32_auc_0.9602.py', 'run2_step34_auc_0.9602.py']
+   ['run2_step36_auc_0.9619.py', 'run2_step37_auc_0.9619.py']
+   ['run2_step38_auc_0.9640.py', 'run2_step39_auc_0.9640.py']
+
+Same code after ignoring comments and formatting:
+   ['run2_step26_auc_0.9602.py', 'run2_step28_auc_0.9602.py', 'run2_step31_auc_0.9602.py', 'run2_step32_auc_0.9602.py', 'run2_step34_auc_0.9602.py']
+   ['run2_step36_auc_0.9619.py', 'run2_step37_auc_0.9619.py']
+   ['run2_step38_auc_0.9640.py', 'run2_step39_auc_0.9640.py']
+
+Pipelines with the same score:
+   0.960189 ['run2_step26_auc_0.9602', 'run2_step28_auc_0.9602', 'run2_step31_auc_0.9602', 'run2_step32_auc_0.9602', 'run2_step34_auc_0.9602']
+   0.961887 ['run2_step36_auc_0.9619', 'run2_step37_auc_0.9619']
+   0.964042 ['run2_step38_auc_0.9640', 'run2_step39_auc_0.9640']

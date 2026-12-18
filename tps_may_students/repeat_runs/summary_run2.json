@@ -1,0 +1,122 @@
+[
+  {
+    "pipeline_id": "pipeline_4_3",
+    "score": 0.962159,
+    "seconds": 97.54803275002632,
+    "rank": 1
+  },
+  {
+    "pipeline_id": "pipeline_5_3",
+    "score": 0.960978,
+    "seconds": 72.0552497090539,
+    "rank": 2
+  },
+  {
+    "pipeline_id": "pipeline_4_1",
+    "score": 0.960211,
+    "seconds": 65.60473145800643,
+    "rank": 3
+  },
+  {
+    "pipeline_id": "pipeline_5_2",
+    "score": 0.958692,
+    "seconds": 51.554835584014654,
+    "rank": 4
+  },
+  {
+    "pipeline_id": "pipeline_3_1",
+    "score": 0.956663,
+    "seconds": 100.83030195801985,
+    "rank": 5
+  },
+  {
+    "pipeline_id": "pipeline_5_1",
+    "score": 0.95293,
+    "seconds": 33.92570129199885,
+    "rank": 6
+  },
+  {
+    "pipeline_id": "pipeline_1_5",
+    "score": 0.949805,
+    "seconds": 56.7125286658993,
+    "rank": 7
+  },
+  {
+    "pipeline_id": "pipeline_1_4",
+    "score": 0.949404,
+    "seconds": 50.946851957938634,
+    "rank": 8
+  },
+  {
+    "pipeline_id": "pipeline_1_2",
+    "score": 0.949023,
+    "seconds": 48.86805720801931,
+    "rank": 9
+  },
+  {
+    "pipeline_id": "pipeline_4_2",
+    "score": 0.948601,
+    "seconds": 42.4289967919467,
+    "rank": 10
+  },
+  {
+    "pipeline_id": "pipeline_1_3",
+    "score": 0.947581,
+    "seconds": 55.84855079196859,
+    "rank": 11
+  },
+  {
+    "pipeline_id": "pipeline_1_1",
+    "score": 0.947179,
+    "seconds": 49.70893691596575,
+    "rank": 12
+  },
+  {
+    "pipeline_id": "pipeline_3_3",
+    "score": 0.9455,
+    "seconds": 18.03850887506269,
+    "rank": 13
+  },
+  {
+    "pipeline_id": "pipeline_6_1",
+    "score": 0.934084,
+    "seconds": 18.126880708965473,
+    "rank": 14
+  },
+  {
+    "pipeline_id": "pipeline_2_3",
+    "score": 0.906537,
+    "seconds": 14.151490916963667,
+    "rank": 15
+  },
+  {
+    "pipeline_id": "pipeline_2_2",
+    "score": 0.906405,
+    "seconds": 20.318126666010357,
+    "rank": 16
+  },
+  {
+    "pipeline_id": "pipeline_2_1",
+    "score": 0.901844,
+    "seconds": 10.49811858299654,
+    "rank": 17
+  },
+  {
+    "pipeline_id": "pipeline_6_2",
+    "score": 0.87141,
+    "seconds": 8.002558958018199,
+    "rank": 18
+  },
+  {
+    "pipeline_id": "pipeline_3_4",
+    "score": 0.850462,
+    "seconds": 83.04277704190463,
+    "rank": 19
+  },
+  {
+    "pipeline_id": "pipeline_3_2",
+    "score": 0.811687,
+    "seconds": 38.75476487504784,
+    "rank": 20
+  }
+]
