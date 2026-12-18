@@ -208,10 +208,28 @@ class DagRegions(Rule):
         self.bbl_helpers = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)
                             and node.name in {"clean_bbl_to_int", "_canonical_bbl"}
                             and bbl_fingerprint(node)}
+        setting_names = {alias.name for node in tree.body if isinstance(node, ast.ImportFrom)
+                         and node.level == 0 and node.module == "settings"
+                         for alias in node.names if alias.asname is None}
+        self.has_sample_settings = {"SAMPLE_FRACTION", "SAMPLE_SEED"} <= setting_names
         self.sample_helpers = {alias.asname or alias.name
                                for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
                                and node.level == 0 and node.module == "settings"
                                for alias in node.names if alias.name == "sample_rows"}
+
+    def _conditional_sample(self, stmt, binding):
+        if not isinstance(stmt, ast.If):
+            return None
+        expected = ast.parse(
+            f"if SAMPLE_FRACTION < 1:\n"
+            f"    {binding} = {binding}.sample(frac=SAMPLE_FRACTION, "
+            "random_state=SAMPLE_SEED).reset_index(drop=True)"
+        ).body[0]
+        if ast.dump(stmt) != ast.dump(expected):
+            return None
+        operation = self._step("sample_if_fraction")
+        operation.keywords = stmt.body[0].value.func.value.keywords
+        return operation
 
     def is_read(self, node):
         return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -297,6 +315,14 @@ class DagRegions(Rule):
                     return self._step("normalize_utc_date", column=column, source=source), None
         return None, None
 
+    def _normalize_columns(self, stmt, binding):
+        expected = ast.parse(
+            f"{binding}.columns = [c.lower().replace(' ', '_') for c in {binding}.columns]"
+        ).body[0]
+        if ast.dump(stmt) == ast.dump(expected):
+            return self._step("normalize_column_names")
+        return None
+
     def _filter_step(self, value, binding):
         if not (_is_attr_call(value, "copy") and not value.args and not value.keywords):
             return None
@@ -330,13 +356,13 @@ class DagRegions(Rule):
                                             sample_helper or ast.Constant(None),
                                             bbl_helper or ast.Constant(None)], keywords=[]), read)
 
-    def _body(self, body):
+    def _body(self, body, handler_names=()):
         result = []
         index = 0
         while index < len(body):
             stmt = body[index]
             binding = self._target(stmt)
-            if binding is None:
+            if binding is None or binding in handler_names:
                 result.append(stmt)
                 index += 1
                 continue
@@ -346,6 +372,16 @@ class DagRegions(Rule):
                 bbl_helper = None
                 while end < len(body):
                     following = body[end]
+                    columns = self._normalize_columns(following, binding) if isinstance(following, ast.Assign) else None
+                    if columns is not None:
+                        operators.append(columns)
+                        end += 1
+                        continue
+                    conditional = self._conditional_sample(following, binding) if self.has_sample_settings else None
+                    if conditional is not None:
+                        operators.append(conditional)
+                        end += 1
+                        continue
                     step, helper = self._column_step(following, binding, read.func.value.id)
                     if step and (helper is None or bbl_helper is None):
                         operators.append(step)
@@ -377,6 +413,20 @@ class DagRegions(Rule):
             result.append(stmt)
             index = end
         return result
+
+    def visit_FunctionDef(self, node):
+        if (node.name == "safe_load_aux_bbl" and len(node.body) == 1
+                and isinstance(node.body[0], ast.Try)
+                and not any(isinstance(item, (ast.Global, ast.Nonlocal, ast.Lambda, ast.AsyncFunctionDef))
+                            or isinstance(item, ast.FunctionDef) and item is not node
+                            for item in ast.walk(node))):
+            protected = node.body[0]
+            if (not protected.finalbody and not protected.orelse and protected.handlers
+                    and all(isinstance(handler.body[-1], ast.Return) for handler in protected.handlers)):
+                handler_names = {item.id for handler in protected.handlers for item in ast.walk(handler)
+                                 if isinstance(item, ast.Name)}
+                protected.body = self._body(protected.body, handler_names)
+        return self.generic_visit(node)
 
     def visit_Try(self, node):
         # A handler or finally block can observe a completed intermediate assignment.

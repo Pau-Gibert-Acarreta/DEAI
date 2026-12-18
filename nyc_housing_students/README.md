@@ -35,6 +35,34 @@ uv sync
 uv run python run_trajectory.py nyc_housing_students
 ```
 
+## Run and save all NYC Housing benchmarks
+
+From the repository root, use the project environment to run the audit and all
+20 pipelines under five configurations: the baseline, read cache, original
+optimizer, DAG alone, and the original optimizer plus DAG.
+
+```bash
+uv run --locked python scripts/benchmark_nyc_housing.py
+```
+
+With the repository's virtual environment activated, use
+`python scripts/benchmark_nyc_housing.py`. On macOS, LightGBM needs a working
+OpenMP runtime (`libomp`).
+
+Every invocation uses a fresh directory under `runs/`. The directory contains
+`comparison.csv`, `comparison.json`, the static audit and DAG viewer, and
+per-configuration logs, timing reports, validation scores, rollback records,
+and runtime DAG viewers where applicable. The comparison files update after
+each configuration finishes. All configurations use the same sample fraction,
+seed, and thread limit.
+
+For a small real-data check before launching the full run:
+
+```bash
+uv run --locked python scripts/benchmark_nyc_housing.py \
+  --fraction 0.02 --pipelines pipeline_1_1 --configs baseline dag
+```
+
 ## Workload size
 
 Change the shared settings in [settings.py](settings.py), or use environment

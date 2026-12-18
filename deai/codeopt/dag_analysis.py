@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-from collections import defaultdict
+import os
+from collections import Counter, defaultdict
+from pathlib import Path
 
 from .rules import DagRegions
 
@@ -29,17 +31,67 @@ def _arguments(call):
     return {kw.arg: _expression(kw.value) for kw in call.keywords}
 
 
+def _path_aliases(tree, folder):
+    """Recognize simple module-level aliases and Home Credit's configured data root."""
+    counts = Counter(node.id for node in ast.walk(tree)
+                     if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)))
+    aliases = {}
+    settings = folder / "settings.py"
+    if settings.is_file():
+        source = ast.parse(settings.read_text(encoding="utf-8"))
+        expected = ast.parse(
+            'DATA_ROOT = Path(os.environ.get("HC_DATA_ROOT", Path(__file__).parent / "input")).resolve()'
+        ).body[0]
+        if (any(ast.dump(stmt) == ast.dump(expected) for stmt in source.body)
+                and any(isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "settings"
+                        and any(item.name == "DATA_ROOT" and item.asname is None for item in stmt.names)
+                        for stmt in tree.body)
+                and not counts["DATA_ROOT"]):
+            root = Path(os.environ.get("HC_DATA_ROOT", str(folder / "input")))
+            aliases["DATA_ROOT"] = ((folder / root).resolve(), True)
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and counts[stmt.targets[0].id] == 1):
+            value = _local_path(stmt.value, aliases)
+            if value is not None:
+                aliases[stmt.targets[0].id] = value
+    return aliases
+
+
+def _local_path(expression, aliases):
+    if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
+        if "://" not in expression.value and expression.value:
+            return expression.value, False
+    if isinstance(expression, ast.Name):
+        return aliases.get(expression.id)
+    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Div):
+        base, tail = _local_path(expression.left, aliases), _local_path(expression.right, {})
+        if base and isinstance(base[0], Path) and tail:
+            return base[0] / tail[0], base[1]
+    return None
+
+
+def _read_path(expression, aliases, folder):
+    resolved = _local_path(expression, aliases)
+    if resolved is None:
+        return _expression(expression)
+    path, symbolic = resolved
+    return str(folder / path), symbolic
+
+
 def analyze(trajectories, passes=PASSES, selected=None):
     """Produce a logical graph, physical decisions and per-site worker policies."""
     nodes, terminals, children = {}, set(), defaultdict(set)
     sites = []
 
     def intern(folder, parent, operation, args):
-        identity = json.dumps([str(folder), parent, operation, args], sort_keys=True)
+        values = {k: v[0] for k, v in args.items()}
+        symbolic = any(v[1] for v in args.values())
+        identity = json.dumps([str(folder), parent, operation, values], sort_keys=True)
         key = hashlib.sha256(identity.encode()).hexdigest()[:20]
         nodes.setdefault(key, {"id": key, "operation": operation, "parents": [parent] if parent else [],
-                               "arguments": {k: v[0] for k, v in args.items()},
-                               "symbolic": any(v[1] for v in args.values()), "sites": []})
+                               "arguments": values, "symbolic": symbolic, "sites": []})
+        nodes[key]["symbolic"] |= symbolic
         if parent:
             children[parent].add(key)
         return key
@@ -49,6 +101,7 @@ def analyze(trajectories, passes=PASSES, selected=None):
             if selected is not None and ref.pipeline_id not in selected:
                 continue
             tree = ast.parse((trajectory.folder / ref.file).read_text(encoding="utf-8"))
+            aliases = _path_aliases(tree, trajectory.folder)
             extractor = DagRegions(tree)
             plain = [node for node in ast.walk(tree) if extractor.is_read(node)]
             extractor.apply(tree)
@@ -59,7 +112,7 @@ def analyze(trajectories, passes=PASSES, selected=None):
                         "step": ref.step, "file": ref.file, "line": read.lineno,
                         "key": f"{read.lineno}:{read.col_offset}"}
                 root = intern(trajectory.folder, None, read.func.attr,
-                              {"path": _expression(read.args[0]), **_arguments(read)})
+                              {"path": _read_path(read.args[0], aliases, trajectory.folder), **_arguments(read)})
                 chain = [root]
                 for op in ops:
                     arguments = _arguments(op)
@@ -161,6 +214,7 @@ def attach_profile(graph, profile):
         "read_parquet": "pandas.read_parquet",
         "sample": "pandas.NDFrame.sample",
         "sample_rows": "pandas.NDFrame.sample",
+        "sample_if_fraction": "pandas.NDFrame.sample",
     }
     timings = {}
     for pipeline in profile.get("pipelines", []):

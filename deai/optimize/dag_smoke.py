@@ -46,6 +46,14 @@ def _housing_helper(script, pd):
 
 
 def _reference(frame, operation, arguments, helper, bbl_helper, pd):
+    if operation == "normalize_column_names":
+        frame.columns = [column.lower().replace(" ", "_") for column in frame.columns]
+        return frame
+    if operation == "sample_if_fraction":
+        if arguments["frac"] < 1:
+            frame = frame.sample(frac=arguments["frac"], random_state=arguments["random_state"])
+            frame = frame.reset_index(drop=True)
+        return frame
     if operation == "sample_rows":
         return helper(frame)
     if operation == "normalize_bbl":
@@ -84,7 +92,18 @@ def _fixture(pd, operators):
         if operation == "normalize_utc_date":
             values[arguments["source"]] = [
                 ("2020-03-01T04:30:00+02:00", "bad date", None)[index % 3] for index in range(rows)]
-    return pd.DataFrame(values)
+    frame = pd.DataFrame(values)
+    if any(operation == "normalize_column_names" for operation, _ in operators):
+        frame.columns = [column.upper().replace("_", " ") for column in frame.columns]
+    return frame
+
+
+def _fixture_operators(calls):
+    operators = [(op.func.attr, _arguments(op)) for op in calls]
+    yield operators
+    if any(name == "sample_if_fraction" for name, _ in operators):
+        yield [(name, {**args, "frac": 1.0} if name == "sample_if_fraction" else args)
+               for name, args in operators]
 
 
 def compare_regions(trajectory, cases):
@@ -102,9 +121,11 @@ def compare_regions(trajectory, cases):
         root = Path(directory)
         cache.configure(root / "cache", min_hits=1, min_seconds=0)
         cache.CONFIG.min_gain_ratio = float("inf")  # Check correctness independently of fixture size.
-        for pipeline, read, calls, policy in cases:
+        fixtures = ((pipeline, read, operators, policy)
+                    for pipeline, read, calls, policy in cases
+                    for operators in _fixture_operators(calls))
+        for pipeline, read, operators, policy in fixtures:
             name = read.func.attr
-            operators = [(op.func.attr, _arguments(op)) for op in calls]
             key = repr((name, operators, policy))
             if key in seen:
                 continue
@@ -118,7 +139,11 @@ def compare_regions(trajectory, cases):
                 if name == "read_csv":
                     frame.to_csv(file, index=False)
                 else:
-                    frame.to_parquet(file, index=False)
+                    if "sample_if_fraction" in names:
+                        frame.index = pd.Index(range(100, 100 + len(frame)), name="source_row")
+                        frame.to_parquet(file, index=True)
+                    else:
+                        frame.to_parquet(file, index=False)
                 expected = raw_reader(file)
                 for operation, arguments in operators:
                     expected = _reference(expected, operation, arguments, helper, bbl_helper, pd)

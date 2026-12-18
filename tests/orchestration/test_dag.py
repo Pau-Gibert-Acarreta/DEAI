@@ -199,15 +199,25 @@ class DagTests(unittest.TestCase):
                 reader = dag._wrap_reader(pd.read_parquet, "read_parquet")
                 operators = [("sample", {"n": 2, "random_state": 5}), ("reset_index", {"drop": True})]
                 policy = {"site": {"materialize": [False, False, True], "sample_index": [2], "prune": True}}
-                config = cache._Config()
-                with (patch.object(cache, "CONFIG", config), patch.object(dag, "NODES", {}),
-                      patch.object(dag, "POLICY", {}), patch.object(dag, "PARQUET_PUSHDOWN", True)):
-                    cache.configure(folder / "cache")
-                    dag.begin_pipeline(policy)
-                    actual = dag.run_region(reader, "read_parquet", path, {}, operators, "site")
-                    expected = frame.sample(n=2, random_state=5).reset_index(drop=True)
-                    pd.testing.assert_frame_equal(actual, expected)
-                    self.assertEqual(sum(node["parquet_pushdowns"] for node in dag.NODES.values()), not stored_index)
+                conditional = [("sample_if_fraction", {"frac": 0.5, "random_state": 5})]
+                full = [("sample_if_fraction", {"frac": 1.0, "random_state": 5})]
+                cases = (
+                    (operators, policy["site"], frame.sample(n=2, random_state=5).reset_index(drop=True), True),
+                    (conditional, {"materialize": [False, True]}, frame.sample(frac=0.5, random_state=5)
+                     .reset_index(drop=True), True),
+                    (full, {"materialize": [False, True]}, frame, False),
+                )
+                for operations, site_policy, expected, can_push_down in cases:
+                    config = cache._Config()
+                    with (patch.object(cache, "CONFIG", config), patch.object(dag, "NODES", {}),
+                          patch.object(dag, "POLICY", {}), patch.object(dag, "PARQUET_PUSHDOWN", True)):
+                        cache.configure(folder / "cache")
+                        dag.begin_pipeline({"site": site_policy})
+                        actual = dag.run_region(reader, "read_parquet", path, {}, operations, "site")
+                        pd.testing.assert_frame_equal(actual, expected)
+                        self.assertEqual(sum(node["parquet_pushdowns"] for node in dag.NODES.values()),
+                                         can_push_down and not stored_index)
+
 
     def test_housing_region_reuses_normalized_parquet_output_with_r4_enabled(self):
         import ast
@@ -296,6 +306,26 @@ class DagTests(unittest.TestCase):
         self.assertFalse(fused)
         pd.testing.assert_frame_equal(actual, expected, check_exact=True)
 
+    def test_home_credit_path_aliases_follow_the_configured_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "settings.py").write_text(
+                'DATA_ROOT = Path(os.environ.get("HC_DATA_ROOT", Path(__file__).parent / "input")).resolve()'
+            )
+            (folder / "a.py").write_text('import pandas as pd\napp = pd.read_parquet("./input/lake/application")')
+            (folder / "b.py").write_text(
+                'import pandas as pd\nfrom settings import DATA_ROOT\n'
+                'LAKE = DATA_ROOT / "lake"\napp = pd.read_parquet(LAKE / "application")'
+            )
+            (folder / "trajectory.json").write_text(json.dumps({"steps": [
+                {"step": 1, "pipelines": ["a.py", "b.py"]},
+            ]}))
+            trajectory = load_trajectory(folder)
+            with patch.dict(os.environ, {"HC_DATA_ROOT": str(folder / "input")}):
+                self.assertEqual(analyze([trajectory])["shared_nodes"], 1)
+            with patch.dict(os.environ, {"HC_DATA_ROOT": str(folder / "alternate")}):
+                self.assertEqual(analyze([trajectory])["shared_nodes"], 0)
+
     def test_profile_cost_is_based_on_exclusive_time_per_call(self):
         plan = {"sites": [{"pipeline": "a"}, {"pipeline": "b"}],
                 "nodes": [{"operation": "sample", "sites": [0, 1]}]}
@@ -318,6 +348,32 @@ class DagTests(unittest.TestCase):
             "    print(len(frame))\n"
         )
         _, applied, errors = rewrite_source(source, Path("pipeline.py"), ("dag",))
+        self.assertEqual(applied, {})
+        self.assertEqual(errors, {})
+
+    def test_rewriter_normalizes_columns_in_a_guarded_auxiliary_loader(self):
+        source = (
+            "import pandas as pd\n"
+            "def safe_load_aux_bbl():\n"
+            "    try:\n"
+            "        frame = pd.read_parquet('a.parquet')\n"
+            "        frame.columns = [c.lower().replace(' ', '_') for c in frame.columns]\n"
+            "        return frame\n"
+            "    except Exception:\n"
+            "        return None\n"
+        )
+        rewritten, applied, errors = rewrite_source(source, Path("pipeline.py"), ("dag",))
+        self.assertIn("normalize_column_names", rewritten)
+        self.assertIn("dag", applied)
+        self.assertEqual(errors, {})
+        original = pd.DataFrame([[3, 4]], columns=["A B", "UPPER_case"])
+        expected = pd.DataFrame([[3, 4]], columns=["a_b", "upper_case"])
+        pd.testing.assert_frame_equal(
+            dag.apply_operator(original.copy(), "normalize_column_names", {}), expected
+        )
+
+        observable = source.replace("return None", "return frame")
+        _, applied, errors = rewrite_source(observable, Path("pipeline.py"), ("dag",))
         self.assertEqual(applied, {})
         self.assertEqual(errors, {})
 

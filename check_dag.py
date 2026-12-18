@@ -8,18 +8,15 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-TRACKED_TRAJECTORIES = (
-    "house_price_students",
-    "nyc_housing_students",
-    "nyc_taxi_students",
-    "spaceship_titanic_students",
+TRACKED_TRAJECTORIES = tuple(
+    manifest.parent.name for manifest in sorted(ROOT.glob("*_students/trajectory.json"))
 )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all-trajectories", action="store_true",
-                        help="include TPS May and December from the checkout or local origin/trajectories")
+                        help="require all known trajectories, using local origin/trajectories for missing folders")
     args = parser.parse_args()
     runs = ROOT / "runs"
     runs.mkdir(exist_ok=True)

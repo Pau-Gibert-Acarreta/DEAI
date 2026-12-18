@@ -130,8 +130,11 @@ reviewed tax-lot ID conversion, positive-ID row filter, UTC date normalization,
 and missing-date row filter. A hit on the cleaned table skips its eligible
 upstream operations. The tax-lot helper is checked against its reviewed original
 and R4-rewritten implementations. The runtime keeps the original computation for
-other helper implementations. Assignments observable in exception handlers or
-finally blocks keep their original boundaries.
+other helper implementations. The auxiliary-table loader can also fold exact
+lowercasing and space-to-underscore column normalization into its read, sample,
+and filter region. Its guarded rewrite requires a simple try block whose
+fallback exits without accessing the rewritten dataframe. Assignments observable
+in exception handlers or finally blocks keep their original boundaries.
 
 Use `--only dag,R2,R4` to test the combined Parquet sampling and cleaning path.
 The operator graph shows the new cleaning stages individually even when the
@@ -148,7 +151,7 @@ Omit `--dag-rules` to use all nine passes.
 
 ### Run the checks directly
 
-Run all six trajectory audits and produce one HTML viewer per trajectory:
+Run all seven trajectory audits and produce one HTML viewer per trajectory:
 
 ```bash
 uv run python tests/manual/test_all_trajectory_dags.py
@@ -158,6 +161,7 @@ To run only one trajectory, run its file from `tests/manual/`.
 
 | Trajectory | File |
 |---|---|
+| Home Credit | `test_home_credit_dag.py` |
 | UK House Prices | `test_house_price_dag.py` |
 | NYC Housing | `test_housing_dag.py` |
 | NYC Taxi | `test_nyc_taxi_dag.py` |
@@ -216,12 +220,17 @@ The worker checks the helper's implementation and includes its sampling fraction
 seed, and class threshold where applicable in the reuse key. Unrecognized helper
 implementations use the original call.
 
-Extract the trajectory folders from the local branch ref to audit them alongside main.
+Home Credit uses a conditional seeded sample after reading the application table.
+The DAG keeps that condition and preserves the original rows and index at a fraction of 1.
+For smaller fractions, R2 can sample in Arrow when the Parquet read is private to
+the region. The analyzer follows simple module-level aliases and Home Credit's
+configured data root, so a literal path and an alias can share a plan node when
+they resolve to the same path. Workers still validate the resolved file identity.
+
+Audit the trajectory folders in the checkout:
 
 ```bash
-mkdir -p runs/trajectory-branch/sources
-git archive origin/trajectories tps_may_students tps_dec_students     | tar -xf - -C runs/trajectory-branch/sources
-uv run python -m deai.optimize dag-audit *_students     runs/trajectory-branch/sources/tps*_students --out runs/trajectory-audit --smoke
+uv run python -m deai.optimize dag-audit *_students --out runs/trajectory-audit --smoke
 ```
 
 The audit compiles every original and combined optimizer rewrite, checks that the

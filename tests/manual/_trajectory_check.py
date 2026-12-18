@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 TRAJECTORIES = {
+    "home_credit_students": {"read_parquet", "sample_if_fraction"},
     "house_price_students": {"read_csv", "rename", "drop"},
     "nyc_housing_students": {"read_parquet", "sample", "normalize_bbl", "normalize_utc_date", "filter_notna"},
     "nyc_taxi_students": {"read_csv", "sample", "reset_index"},

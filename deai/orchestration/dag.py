@@ -163,13 +163,21 @@ def patch_pandas(reuse=True, parquet_pushdown=False):
 
 
 def _supported_operator(operation, arguments):
+    if operation == "normalize_column_names":
+        return not arguments
     if operation in {"filter_positive", "filter_notna"}:
         return set(arguments) == {"column"} and type(arguments["column"]) is str
     if operation == "normalize_utc_date":
         return set(arguments) == {"column", "source"} and all(type(v) is str for v in arguments.values())
     if operation == "normalize_bbl":
         return set(arguments) == {"column", "implementation"} and arguments["column"] == "bbl_int"
-    if operation == "sample":        return (type(arguments.get("random_state")) is int
+    if operation == "sample_if_fraction":
+        return (set(arguments) == {"frac", "random_state"}
+                and type(arguments["frac"]) in (int, float)
+                and 0 < arguments["frac"] <= 1
+                and type(arguments["random_state"]) is int)
+    if operation == "sample":
+        return (type(arguments.get("random_state")) is int
                 and set(arguments) <= {"n", "frac", "random_state"}
                 and all(_literal(v) for v in arguments.values()))
     if operation == "reset_index":
@@ -186,6 +194,13 @@ def _supported_operator(operation, arguments):
 
 
 def apply_operator(frame, operation, arguments, sample_helper=None, bbl_helper=None):
+    if operation == "normalize_column_names":
+        frame.columns = [column.lower().replace(" ", "_") for column in frame.columns]
+        return frame
+    if operation == "sample_if_fraction":
+        if arguments["frac"] < 1:
+            return frame.sample(**arguments).reset_index(drop=True)
+        return frame
     if operation == "sample_rows":
         return sample_helper(frame)
     if operation == "normalize_bbl":
@@ -307,9 +322,10 @@ def run_region(reader, name, path, read_kwargs, operators, site, sample_helper=N
                          and operators[index - 2][0] == "sample")
         filter_fusion = filter_fusions.get(str(index))
         upstream = index - (2 if combine_index or filter_fusion else 1)
+        conditional_sample = operation == "sample_if_fraction" and arguments["frac"] < 1
         pushdown = (PARQUET_PUSHDOWN and backend == "pandas" and name == "read_parquet"
                     and upstream == 0 and not materialize[0]
-                    and (operation == "sample" or combine_index))
+                    and (operation == "sample" or combine_index or conditional_sample))
         parent = None if prune or pushdown else demand(upstream)
 
         def compute():
@@ -319,7 +335,7 @@ def run_region(reader, name, path, read_kwargs, operators, site, sample_helper=N
                 from deai.codeopt.helpers import STATS, read_parquet_sample
 
                 before = STATS["read_parquet_sample.fast"]
-                frame = read_parquet_sample(path, sample=operators[0][1], _ignore_index=combine_index,
+                frame = read_parquet_sample(path, sample=operators[0][1], _ignore_index=combine_index or conditional_sample,
                                             _fallback_reader=reader._deai_dag_original, **read_kwargs)
                 _observe(node)["parquet_pushdowns"] += STATS["read_parquet_sample.fast"] - before
                 return frame

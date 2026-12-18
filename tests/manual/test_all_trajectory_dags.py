@@ -1,4 +1,4 @@
-"""Check all six trajectory DAGs and generate one HTML viewer per trajectory."""
+"""Check all trajectory DAGs and generate one HTML viewer per trajectory."""
 
 from _trajectory_check import TRAJECTORIES, run_checks
 
