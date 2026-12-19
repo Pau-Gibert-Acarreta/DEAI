@@ -69,7 +69,7 @@ Two points to keep in mind:
 - The pipelines with a learned combination (the ensembles in the last step) learn their member weights from the out-of-fold predictions of earlier folds. This is weak indirect leakage, so those scores can be slightly optimistic. The other ensembles use equal weights.
 - One ensemble has a wall-clock guard that drops its slowest member if the projected runtime is too long. At the default fraction it never triggers, so scores are reproducible. At fraction 1 it might.
 
-## Elo Merchant Category Recommendation (in progress)
+## Elo Merchant Category Recommendation 
 
 The Elo trajectory is built on the
 [Elo Merchant Category Recommendation](https://www.kaggle.com/competitions/elo-merchant-category-recommendation/data) data. The task is to predict a loyalty score (a number) for each `card_id`, so unlike the other trajectories this is a **regression** task, scored with RMSE. The data is relational: one row per card in `train.csv` (with the target), and a log of purchases per card in two large transaction tables (`historical_transactions`, about 29 million rows, and `new_merchant_transactions`), plus a `merchants` table.
@@ -103,11 +103,11 @@ Following the other trajectories, the shared sampling settings will live in `set
 - Both transaction tables are filtered to the kept cards through `card_id`.
 - `merchants` has no `card_id`, so it is filtered through the merchant ids in the kept transactions. Pipelines therefore read the transaction tables before `merchants`.
 
-This means a pipeline reads the whole transaction table before filtering it, which needs a machine with enough memory (several GB for the 29-million-row table).
-
 ### How the pipelines are made
 
-The pipelines will be generated with AIDE on the sampled lake from step 2, which fits in little memory, and then selected and edited by hand in the same way as for Home Credit (shared `settings.py`, sampling lines after each read, comments and progress prints removed). The results of this part will be added here once the pipelines exist.
+The pipelines are generated with AIDE on the sampled lake from step 2, which fits in little memory, and then selected and edited by hand in the same way as for Home Credit (shared `settings.py`, sampling lines after each read, comments and progress prints removed).
+```
+
 
 
 ## Checking reproducibility
