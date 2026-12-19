@@ -1,0 +1,253 @@
+{
+  "name": "elo_students",
+  "schema_version": 2,
+  "execution": {
+    "step_order": "ascending; barrier between steps",
+    "within_step": "independent; any order or concurrent",
+    "artifact_dependencies": "none; every script is standalone",
+    "winner_selection": "none; replay all fixed candidates"
+  },
+  "evaluation": {
+    "metric": "pooled out-of-fold RMSE",
+    "maximize": false,
+    "splitter": "KFold",
+    "n_splits": 5,
+    "shuffle": true,
+    "random_state": 42,
+    "data": "original full lake; train is sampled by card_id after reading and the transaction tables are filtered to the sampled cards; settings.py controls fraction and seed",
+    "ranking_ties": "equal scores share rank"
+  },
+  "steps": [
+    {
+      "step": 1,
+      "name": "Incremental feature engineering",
+      "after_steps": [],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_1_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_1_3.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "name": "LightGBM regression on per-card aggregates",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_2_1.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "CatBoost: spend-ratio vs activation-timing features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_3_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_3_2.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 4,
+      "name": "CatBoost: recent engagement vs merchant overlap features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_4_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_4_2.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 5,
+      "name": "LightGBM two-stage: incremental feature engineering (decay and interaction features, then skewness features)",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_5_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_2.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_5_3.py",
+          "artifact_dependencies": []
+        }
+      ]
+    },
+    {
+      "step": 6,
+      "name": "LightGBM two-stage: percentile and decay-weighted amount features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_6_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 7,
+      "name": "CatBoost: down-weighted extreme cards, diversity and recency features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_7_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 8,
+      "name": "CatBoost: down-weighted extreme cards, month-lag skew and merchant-mean features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_8_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 9,
+      "name": "LightGBM: plain regression on automatically aggregated card features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_9_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 10,
+      "name": "LightGBM, XGBoost and CatBoost: ensemble strategies (best of eight)",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_10_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 11,
+      "name": "LightGBM and XGBoost: average ensemble with merchant features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_11_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 12,
+      "name": "LightGBM and XGBoost: average ensemble with category and month-lag features",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_12_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 13,
+      "name": "LightGBM and XGBoost: feature set revision (aggregation statistics, interaction and first-active-month features)",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_13_1.py",
+          "artifact_dependencies": []
+        },
+        {
+          "file": "pipeline_13_2.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    },
+    {
+      "step": 14,
+      "name": "LightGBM and Ridge: average ensemble on merchant-aggregated features.",
+      "after_steps": [
+        1
+      ],
+      "within_step_order": "any",
+      "pipelines": [
+        {
+          "file": "pipeline_14_1.py",
+          "artifact_dependencies": []
+        }
+        
+      ]
+    }
+  ]
+}
