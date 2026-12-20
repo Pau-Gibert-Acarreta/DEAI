@@ -30,7 +30,7 @@ def main():
                 graph_href = escape(os.path.relpath(graph.resolve(), output.parent), quote=True)
                 graph_link = f' · <a href="{graph_href}">DAG</a>'
             seconds = summary["total_wall_s"]
-            speedup = summary.get("speedup")
+            speedup = summary.get("speedup") if not summary["failed"] else None
             parity = summary.get("score_parity")
             parity_label = {True: "Passed", False: "Failed", None: "Baseline or pending comparison"}
             rules = ", ".join(f"{key} × {count}" for key, count in sorted(summary.get("rules_applied", {}).items()))

@@ -15,6 +15,7 @@ RULES = "dag,R1,R2,R3,R4,R6,cache,warm"
 def run_config(name, target, flags, threads):
     target.mkdir()
     env = dict(os.environ, MPLCONFIGDIR=str(target / "matplotlib"))
+    env.setdefault("SKB_DATA_DIRECTORY", str(target / "skrub-data"))
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[variable] = str(threads)
     if sys.platform == "darwin" and "DYLD_LIBRARY_PATH" not in env:
