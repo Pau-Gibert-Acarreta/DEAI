@@ -39,6 +39,8 @@ With the environment activated, use `python check_dag.py`.
 | Inspect which optimizer rules are enabled | `uv run python -m deai.optimize plan home_credit_students --enable dag` |
 | Audit all eight trajectories and open their HTML reports | `uv run python check_dag.py --all-trajectories` |
 
+The [trajectory results](docs/trajectory-results/README.md) include all eight DAG snapshots and the performance PDF.
+
 ## Run the optimizer on competition data
 
 Put the data in the trajectory's expected location. Home Credit and the two TPS
