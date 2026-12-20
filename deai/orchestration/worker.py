@@ -72,11 +72,12 @@ def _setup(config, grants=None, slot=0) -> dict:
     installed = []
     from deai.orchestration import cache
 
-    if p.get("cache"):
-        c = p["cache"]
+    if p.get("cache") or p.get("dag"):
+        c = p.get("cache") or p["dag"]
         cache.configure(c["dir"], c.get("budget_bytes"), c.get("min_hits", 2), c.get("min_seconds", 0.5),
                         expected_reads=c.get("expected_reads"))
-        installed.append("cache")
+        if p.get("cache"):
+            installed.append("cache")
     elif p.get("state_dir"):
         cache.configure(p["state_dir"], enabled=False)
     if p.get("polars"):
@@ -86,6 +87,12 @@ def _setup(config, grants=None, slot=0) -> dict:
             installed.append("R7")
     if p.get("cache"):  # cache outermost: a hit skips Polars/pandas entirely
         cache.patch_pandas()
+    if p.get("dag"):
+        from deai.orchestration import dag
+
+        options = p["dag"]
+        dag.patch_pandas(reuse=options.get("reuse", True), parquet_pushdown=options.get("parquet_pushdown", False))
+        installed.append("dag")
     if p.get("thread_budget"):
         from deai.codeopt import patches
 
@@ -192,6 +199,11 @@ def run_job(job, config) -> dict:
     snapshot = {"cwd": os.getcwd(), "path": list(sys.path), "argv": list(sys.argv),
                 "environ": dict(os.environ), "warnings": list(warnings.filters),
                 "modules": set(sys.modules)}
+    dag_nodes = None
+    if config.get("patches", {}).get("dag"):
+        from deai.orchestration import dag
+
+        dag_nodes = dag.begin_pipeline(config.get("dag_policies", {}).get(job.get("pipeline_id") or job["task_id"], {}))
     counters_before = _counter_snapshot()
     os.environ.update(run.get("env") or {})
     os.chdir(folder)
@@ -238,7 +250,8 @@ def run_job(job, config) -> dict:
             status, error = "failed", "no 'Final Validation Score:' line"
     return {"task_id": job["task_id"], "pipeline_id": job.get("pipeline_id") or job["task_id"],
             "status": status, "error": error, "score": score, "wall_s": wall, "cpu_s": cpu,
-            "pid": os.getpid(), "counters": _counter_delta(counters_before, _counter_snapshot())}
+            "pid": os.getpid(), "counters": _counter_delta(counters_before, _counter_snapshot()),
+            **({"dag_nodes": list(dag_nodes.values())} if dag_nodes is not None else {})}
 
 
 def worker_main(conn, config, grants=None, slot=0) -> None:

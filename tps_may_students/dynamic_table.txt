@@ -1,0 +1,124 @@
+running run2_step00_auc_0.9211.py
+running run2_step01_auc_0.9398.py
+running run2_step04_auc_0.9490.py
+running run2_step05_auc_0.9206.py
+running run2_step06_auc_0.8355.py
+running run2_step09_auc_0.9259.py
+running run2_step11_auc_0.9309.py
+running run2_step12_auc_0.9536.py
+running run2_step13_auc_0.9554.py
+running run2_step15_auc_0.9560.py
+running run2_step16_auc_0.9557.py
+running run2_step17_auc_0.9572.py
+running run2_step18_auc_0.9327.py
+running run2_step19_auc_0.9272.py
+running run2_step20_auc_0.9560.py
+running run2_step22_auc_0.6799.py
+running run2_step24_auc_0.9291.py
+running run2_step25_auc_0.9591.py
+running run2_step26_auc_0.9602.py
+running run2_step29_auc_0.9595.py
+running run2_step30_auc_0.9483.py
+running run2_step33_auc_0.9600.py
+running run2_step35_auc_0.9601.py
+running run2_step36_auc_0.9619.py
+running run2_step38_auc_0.9640.py
+running run4_step04_auc_0.8923.py
+running run4_step05_auc_0.9042.py
+running run4_step07_auc_0.9046.py
+running run4_step08_auc_0.8944.py
+running run4_step09_auc_0.9045.py
+running run4_step10_auc_0.9075.py
+running run4_step12_auc_0.8963.py
+running run4_step13_auc_0.9076.py
+running run4_step14_auc_0.9077.py
+running run4_step15_auc_0.8955.py
+running run4_step18_auc_0.8951.py
+running run4_step19_auc_0.9273.py
+running run4_step20_auc_0.9033.py
+running run4_step24_auc_0.9078.py
+running run4_step25_auc_0.9095.py
+running run4_step26_auc_0.9086.py
+running run4_step27_auc_0.9072.py
+running run4_step29_auc_0.8717.py
+running run4_step30_auc_0.8525.py
+running run4_step31_auc_0.8129.py
+running run4_step32_auc_0.8940.py
+running run4_step34_auc_0.9372.py
+running run5_step00_auc_0.9717.py
+running run5_step01_auc_0.9690.py
+running run5_step04_auc_0.9349.py
+running run5_step06_auc_0.9391.py
+running run5_step07_auc_0.9014.py
+running run5_step08_auc_0.9398.py
+running run5_step10_auc_0.9681.py
+running run5_step14_auc_0.9696.py
+running run5_step17_auc_0.9361.py
+running run5_step22_auc_0.9419.py
+running run5_step24_auc_0.9419.py
+running run5_step26_auc_0.9423.py
+running run5_step28_auc_0.9402.py
+
+Raw columns in train.csv: 33
+
+pipeline                                   status    total_s    fit_s  other_s  width    score
+run2_step00_auc_0.9211.py                  ok           49.6     31.5     18.1     58  0.92109
+run2_step01_auc_0.9398.py                  ok           64.4     41.3     23.1     62 0.939771
+run2_step04_auc_0.9490.py                  ok           73.1     52.0     21.1     64 0.948971
+run2_step05_auc_0.9206.py                  ok           85.7     73.2     12.5     73  0.92062
+run2_step06_auc_0.8355.py                  ok          246.6    174.3     72.3     69 0.835514
+run2_step09_auc_0.9259.py                  ok           39.8     22.4     17.4     64 0.927322
+run2_step11_auc_0.9309.py                  ok           67.9     43.6     24.4     71 0.930867
+run2_step12_auc_0.9536.py                  ok           94.1     59.4     34.6     82 0.953589
+run2_step13_auc_0.9554.py                  ok          195.1     63.3    131.8     89 0.955422
+run2_step15_auc_0.9560.py                  ok          227.4     75.6    151.8    104 0.956006
+run2_step16_auc_0.9557.py                  ok          226.2     79.4    146.8    107 0.955683
+run2_step17_auc_0.9572.py                  ok          240.0     81.8    158.2    112 0.957158
+run2_step18_auc_0.9327.py                  ok           70.7     48.7     22.1     72  0.93275
+run2_step19_auc_0.9272.py                  ok           63.3     44.2     19.1     62 0.927189
+run2_step20_auc_0.9560.py                  ok          283.0     78.5    204.5    113 0.956037
+run2_step22_auc_0.6799.py                  ok           41.6     22.1     19.4     38 0.679966
+run2_step24_auc_0.9291.py                  ok          186.9     46.2    140.7     67 0.929112
+run2_step25_auc_0.9591.py                  ok          280.7     81.4    199.3    117 0.959115
+run2_step26_auc_0.9602.py                  ok          356.8     89.1    267.7    131 0.960189
+run2_step29_auc_0.9595.py                  ok          530.2     93.3    436.9    137 0.959463
+run2_step30_auc_0.9483.py                  ok          125.3     35.2     90.1     95 0.948345
+run2_step33_auc_0.9600.py                  ok          383.0     88.8    294.2    134 0.960027
+run2_step35_auc_0.9601.py                  ok          435.4     89.5    345.9    137 0.960097
+run2_step36_auc_0.9619.py                  ok          381.1     89.1    292.0    135 0.961887
+run2_step38_auc_0.9640.py                  ok          508.9     95.9    413.0    153 0.964042
+run4_step04_auc_0.8923.py                  ok           26.7     17.0      9.6     32 0.892262
+run4_step05_auc_0.9042.py                  ok           51.8     36.5     15.3     65 0.9042033977429711
+run4_step07_auc_0.9046.py                  ok           34.0     23.8     10.2     31 0.904584380315592
+run4_step08_auc_0.8944.py                  ok           49.4     38.4     11.0     96 0.894373
+run4_step09_auc_0.9045.py                  ok           35.2     24.0     11.2     32 0.904482
+run4_step10_auc_0.9075.py                  ok          118.0     38.3     79.6    160 0.9075291003409591
+run4_step12_auc_0.8963.py                  ok           27.6     18.1      9.5     38 0.896293
+run4_step13_auc_0.9076.py                  ok           47.8     20.8     27.0     56 0.907569
+run4_step14_auc_0.9077.py                  ok           34.6     23.9     10.7     60 0.907704
+run4_step15_auc_0.8955.py                  ok           64.4     49.0     15.4    156 0.895526
+run4_step18_auc_0.8951.py                  ok          105.7     42.2     63.5    140 0.895074
+run4_step19_auc_0.9273.py                  ok           63.0     44.4     18.5    101 0.9272539673165663
+run4_step20_auc_0.9033.py                  ok           33.1     21.8     11.3     50 0.9033054491448562
+run4_step24_auc_0.9078.py                  ok           48.1     37.1     11.0     82 0.9078034972573518
+run4_step25_auc_0.9095.py                  ok           74.1     47.4     26.7     56  0.90949
+run4_step26_auc_0.9086.py                  ok           43.4     32.8     10.6     86 0.908624
+run4_step27_auc_0.9072.py                  ok           45.9     34.2     11.8     70 0.9072451032048834
+run4_step29_auc_0.8717.py                  ok           50.5     11.0     39.5     62 0.871704
+run4_step30_auc_0.8525.py                  ok          340.1    234.2    105.9    314 0.8524689280264578
+run4_step31_auc_0.8129.py                  ok          153.4    103.6     49.8    106 0.812854
+run4_step32_auc_0.8940.py                  ok           35.9     25.5     10.4     64 0.8939817900547414
+run4_step34_auc_0.9372.py                  ok           75.0     53.4     21.6     34 0.937156
+run5_step00_auc_0.9717.py                  ok          304.9    115.3    189.7     72 0.971739
+run5_step01_auc_0.9690.py                  ok          151.3    109.5     41.7     78 0.969048
+run5_step04_auc_0.9349.py                  ok          159.8    114.1     45.8     74 0.934894
+run5_step06_auc_0.9391.py                  ok          157.4    111.7     45.6     77  0.93909
+run5_step07_auc_0.9014.py                  ok          226.2    174.6     51.7    109 0.9013743635443198
+run5_step08_auc_0.9398.py                  ok          235.0    186.1     48.8     92 0.939794
+run5_step10_auc_0.9681.py                  ok          208.4    147.5     60.9     75 0.968114
+run5_step14_auc_0.9696.py                  ok          211.6    167.6     44.0     91 0.969554
+run5_step17_auc_0.9361.py                  ok          261.8    216.8     45.0    107 0.936111
+run5_step22_auc_0.9419.py                  ok          253.2    201.8     51.4    107 0.941894
+run5_step24_auc_0.9419.py                  ok          255.9     75.7    180.2     84 0.941888
+run5_step26_auc_0.9423.py                  ok          242.1    183.2     58.9    108 0.942339
+run5_step28_auc_0.9402.py                  ok          162.5    118.0     44.5     81 0.940224

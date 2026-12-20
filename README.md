@@ -17,6 +17,77 @@ The runner runs each pipeline inside its competition folder, so the pipelines ca
 It writes the ranking to `<folder>/results/summary.json`. To run a single pipeline, run it
 from its folder (e.g. `cd house_price_students && python pipeline_1_1.py`).
 
+## Quick start
+
+From the repository root, install the locked dependencies with Python 3.12 or
+newer. If needed, install uv with `python -m pip install uv`.
+
+```bash
+uv sync --locked
+uv run --locked python check_dag.py
+```
+
+The check uses generated inputs to verify the combined optimizer and DAG. It
+prints a path to an interactive HTML report for each of the eight trajectories.
+With the environment activated, use `python check_dag.py`.
+
+| Task | Command |
+|---|---|
+| See reuse and timing on generated data | `uv run python tests/manual/test_dag_demo.py` |
+| Inspect the Elo sampling DAG | `python tests/manual/test_elo_dag.py` |
+| Inspect Home Credit's proposed DAG without data | `uv run python tests/manual/test_home_credit_dag.py` |
+| Inspect which optimizer rules are enabled | `uv run python -m deai.optimize plan home_credit_students --enable dag` |
+| Audit all eight trajectories and open their HTML reports | `uv run python check_dag.py --all-trajectories` |
+
+## Run the optimizer on competition data
+
+Put the data in the trajectory's expected location. Home Credit and the two TPS
+trajectories have setup instructions in the [trajectory guide](trajectories/README.md).
+The other datasets are described below.
+
+For a reproducible comparison, run the same pipeline selection and sampling
+settings for both configurations. This example uses one Home Credit pipeline.
+
+```bash
+uv run python -m deai.optimize run home_credit_students --config baseline \
+  --pipelines pipeline_1_1 --out runs/home-credit-baseline
+uv run python -m deai.optimize run home_credit_students --enable dag \
+  --pipelines pipeline_1_1 --baseline runs/home-credit-baseline/results.json \
+  --out runs/home-credit-dag
+```
+
+Open `runs/home-credit-dag/dag.html` to see the static plan and observed reuse.
+To see cross-pipeline reuse, run several pipelines with matching inputs by
+omitting the pipeline filter from both commands. The
+[optimizer guide](docs/OPTIMIZER.md) explains the rules, cache criteria, and
+experiment options.
+
+To benchmark every trajectory on installed competition data with the baseline and
+combined optimizer, omit the trajectory names. The runner keeps the trajectories'
+configured sampling settings and saves separate logs, metrics, and DAG viewers.
+
+```bash
+python scripts/benchmark_trajectories.py --out runs/competition-benchmark
+python scripts/trajectory_benchmark_report.py runs/competition-benchmark/index.html runs/competition-benchmark
+```
+
+Open `runs/competition-benchmark/index.html` to compare completed runs. To run a
+subset, pass one or more trajectory folder names before `--out`.
+
+## Elo Merchant Category Recommendation
+
+Prepare the Parquet lake using the [trajectory guide](trajectories/README.md#elo-merchant-category-recommendation).
+Run the audit without competition data, or benchmark the installed lake with
+the baseline and combined optimizer.
+
+```bash
+python tests/manual/test_elo_dag.py
+python scripts/benchmark_trajectories.py elo_students --out runs/elo-benchmark
+```
+
+The benchmark uses the sampling fraction and seed in `elo_students/settings.py`.
+Open `runs/elo-benchmark/elo_students/combined/dag.html` for the runtime graph.
+
 ## Spaceship Titanic
 
 Download the data from the [Kaggle competition data page](https://www.kaggle.com/competitions/spaceship-titanic/data): sign in, accept the competition rules, and click **Download All**.

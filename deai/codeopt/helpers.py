@@ -40,7 +40,15 @@ def _sample_positions(n_rows: int, n, frac, random_state):
     return sample.sample(n_rows, size, False, None, rs)
 
 
-def read_parquet_sample(path, *args, sample=None, **kwargs):
+def sorted_sample_positions(n_rows, frac, random_state):
+    import numpy as np
+
+    rng = np.random.default_rng(random_state)
+    return np.sort(rng.choice(n_rows, size=round(n_rows * frac), replace=False))
+
+
+def read_parquet_sample(path, *args, sample=None, _fallback_reader=None, _ignore_index=False,
+                        _sorted=False, **kwargs):
     """``pd.read_parquet(path, *args, **kwargs).sample(**sample)`` without converting unsampled rows.
 
     Reads the Arrow table, takes the sampled positions in Arrow and converts only those rows to
@@ -52,19 +60,29 @@ def read_parquet_sample(path, *args, sample=None, **kwargs):
         sample.get("random_state") is None or isinstance(sample.get("random_state"), int))
     simple_read = not args and set(kwargs) <= {"columns", "engine"} and kwargs.get("engine", "pyarrow") in (
         "pyarrow", "auto")
-    reader = _cached_or(pd.read_parquet)
+    reader = _fallback_reader or pd.read_parquet
+    fallback_sample = {**sample, "ignore_index": True} if _ignore_index else sample
+
+    def select(frame):
+        if _sorted:
+            return frame.iloc[sorted_sample_positions(len(frame), **sample)].reset_index(drop=True)
+        return frame.sample(**fallback_sample)
+
     if not (simple_sample and simple_read and isinstance(path, (str, os.PathLike))):
         STATS["read_parquet_sample.fallback"] += 1
-        return reader(path, *args, **kwargs).sample(**sample)
+        return select(reader(path, *args, **kwargs))
 
     from deai.orchestration import cache as read_cache
 
-    return read_cache.cached_call("read_parquet_sample", path, kwargs,
-                                  lambda: _fused_read_sample(path, kwargs, sample, reader),
-                                  extra={"sample": sample})
+    def compute():
+        return _fused_read_sample(path, kwargs, sample, reader, select, _ignore_index, _sorted)
+
+    if _fallback_reader is not None:
+        return compute()
+    return read_cache.cached_call("read_parquet_sample", path, kwargs, compute, extra={"sample": sample, "ignore_index": _ignore_index, "sorted": _sorted})
 
 
-def _fused_read_sample(path, kwargs, sample, reader):
+def _fused_read_sample(path, kwargs, sample, reader, select, ignore_index, sorted_choice):
     pd = _pd()
     import pyarrow.parquet as pq
 
@@ -73,14 +91,19 @@ def _fused_read_sample(path, kwargs, sample, reader):
         meta = (table.schema.pandas_metadata or {}).get("index_columns") or []
         if any(not isinstance(c, dict) or c.get("kind") != "range" for c in meta):
             raise ValueError("stored index")  # let pandas handle it
-        positions = _sample_positions(table.num_rows, sample.get("n"), sample.get("frac"),
-                                      sample.get("random_state"))
+        if sorted_choice:
+            positions = sorted_sample_positions(table.num_rows, **sample)
+        else:
+            positions = _sample_positions(table.num_rows, sample.get("n"), sample.get("frac"),
+                                          sample.get("random_state"))
         result = _null_consistent(_take_chunked(table, positions).to_pandas(), table)
     except Exception:  # noqa: BLE001 - e.g. Arrow offset overflow on huge string columns
         STATS["read_parquet_sample.fallback"] += 1
-        return reader(path, **kwargs).sample(**sample)
+        return select(reader(path, **kwargs))
     result.index = pd.Index(positions.astype("int64"))
-    if meta:  # RangeIndex metadata: pandas would have used start/step labels
+    if ignore_index:
+        result.index = pd.RangeIndex(len(result))
+    elif meta:  # RangeIndex metadata: pandas would have used start/step labels
         rng = meta[0]
         result.index = pd.Index(rng["start"] + positions.astype("int64") * rng["step"], name=rng.get("name"))
     STATS["read_parquet_sample.fast"] += 1
@@ -128,11 +151,6 @@ def _null_consistent(frame, full_table):
         elif pat.is_boolean(col.type) and frame[name].dtype.kind == "b":
             frame[name] = frame[name].astype(object)
     return frame
-
-
-def _cached_or(func):
-    """The (possibly cache-patched) pandas reader; patches are installed on the pandas module."""
-    return func
 
 
 # --------------------------------------------------------------------------------------------
@@ -227,3 +245,15 @@ def polars_read_parquet(path, **kwargs):
     except Exception:  # noqa: BLE001
         return None
     return frame.to_pandas()
+
+
+def dag_read_sample(reader, name, path, read_kwargs, sample_kwargs):
+    from deai.orchestration.dag import read_sample
+
+    return read_sample(reader, name, path, read_kwargs, sample_kwargs)
+
+
+def dag_region(reader, name, path, read_kwargs, operators, site, sample_helper=None, bbl_helper=None):
+    from deai.orchestration.dag import run_region
+
+    return run_region(reader, name, path, read_kwargs, operators, site, sample_helper, bbl_helper)

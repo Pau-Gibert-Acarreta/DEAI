@@ -1,14 +1,19 @@
-# Plugging a DAG planner into the executor
+# DAG integration with the task executor
 
-The executor already runs arbitrary task graphs. Today the interim planner emits one task per
-pipeline script with step barriers as dependencies. A DAG planner only has to emit a finer
-`TaskGraph`; the executor, thread budget, caches, worker processes, validation and reports stay
-as they are.
+The task planner builds one script task per pipeline and expresses trajectory step
+barriers as dependencies. The executor schedules those tasks and manages process
+isolation, thread budgets, memoization, and artifacts. With `--enable dag`, the
+preprocessing analyzer also builds an operator graph for each eligible read
+region. Workers use that graph to reuse matching intermediate frames. The
+optimizer exports both the static operator plan and runtime DAG metrics.
 
 ```bash
-uv run python -m deai.optimize run nyc_taxi_students --planner deai.orchestration.dag:DagPlanner \
-    --profile profiles/<suite>/nyc_taxi_students/profile.json --baseline runs/<...>/results.json
+python -m deai.optimize dag elo_students --out runs/elo-plan.json --html runs/elo-plan.html
+python -m deai.optimize plan elo_students --enable dag
 ```
+
+A custom planner can also supply callable tasks through `--planner module:Class`.
+The contract below describes that extension point.
 
 ## 1. The contract (`deai/common/tasks.py`)
 
@@ -47,10 +52,9 @@ applied), and `profile` is the baseline `profile.json`, or `None`.
 - **Scheduling:** ready tasks start longest-remaining-path first. They are admitted only if
   threads (sum of `min_threads`) and RAM allow it, and threads are re-split by water-filling
   whenever a task starts or finishes.
-- **Thread budget:** inside a task, forest `fit` (n_jobs 1 is raised to the grant), LightGBM,
-  XGBoost and CatBoost (`n_jobs=-1`/`None` is capped), HistGB (OpenMP) and sklearn CV helpers
-  follow the live grant. BLAS is never re-threaded, because its results change with the thread
-  count.
+- **Thread budget:** forest fits, HistGradientBoosting, eligible single-threaded LightGBM
+  calls, and sklearn CV helpers can follow the live grant. XGBoost, CatBoost, and BLAS
+  retain their own thread settings. See [the optimizer guide](OPTIMIZER.md).
 - **Caches:**
   - **File reads:** shared by all workers, with single-flight and liveness from consumer counts.
   - **Fit memo:** class + parameters + data fingerprint; only for a fixed `random_state`.

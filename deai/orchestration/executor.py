@@ -52,10 +52,21 @@ class _Worker:
     def rss_tree(self) -> int:
         if self.ps is None:
             return 0
+        unavailable = (psutil.NoSuchProcess, psutil.AccessDenied, PermissionError)
         try:
-            return sum(p.memory_info().rss for p in [self.ps] + self.ps.children(recursive=True))
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            rss = self.ps.memory_info().rss
+        except unavailable:
             return 0
+        try:
+            children = self.ps.children(recursive=True)
+        except unavailable:
+            return rss
+        for child in children:
+            try:
+                rss += child.memory_info().rss
+            except unavailable:
+                continue
+        return rss
 
     def stop(self):
         try:

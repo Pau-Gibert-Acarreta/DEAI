@@ -1,0 +1,165 @@
+Step 1: Number of joined tables and feature engineering
+fold 1/5: AUC = 0.751924
+fold 2/5: AUC = 0.745381
+fold 3/5: AUC = 0.766968
+fold 4/5: AUC = 0.737327
+fold 5/5: AUC = 0.765670
+Final Validation Score: 0.753395
+fold 1/5: AUC = 0.760496
+fold 2/5: AUC = 0.752531
+fold 3/5: AUC = 0.776208
+fold 4/5: AUC = 0.748983
+fold 5/5: AUC = 0.763266
+Final Validation Score: 0.760208
+fold 1/5: AUC = 0.767695
+fold 2/5: AUC = 0.755074
+fold 3/5: AUC = 0.784994
+fold 4/5: AUC = 0.755021
+fold 5/5: AUC = 0.770573
+Final Validation Score: 0.766547
+fold 1/5: AUC = 0.768950
+fold 2/5: AUC = 0.765373
+fold 3/5: AUC = 0.786469
+fold 4/5: AUC = 0.754208
+fold 5/5: AUC = 0.778069
+Final Validation Score: 0.770438
+Step 2: Native categorical handling and deeper feature engineering
+hgb categorical_features check failed: ValueError('window shape cannot be larger than input array shape')
+pooled xgb auc 0.775759
+pooled xgb2 auc 0.783675
+pooled lgb auc 0.777678
+pooled lgb2 auc 0.773084
+pooled cat auc 0.782576
+pooled hgb auc 0.775253
+pooled lin auc 0.766237
+Final Validation Score: 0.787016
+hgb categorical_features check failed: ValueError('window shape cannot be larger than input array shape')
+pooled xgb auc 0.776417
+pooled xgb2 auc 0.784328
+pooled lgb auc 0.777371
+pooled lgb2 auc 0.772632
+pooled cat auc 0.783424
+pooled hgb auc 0.774110
+pooled lin auc 0.766242
+Final Validation Score: 0.787385
+hgb categorical_features check failed: ValueError('window shape cannot be larger than input array shape')
+pooled xgb auc 0.776964
+pooled xgb2 auc 0.785607
+pooled lgb auc 0.778249
+pooled lgb2 auc 0.772049
+pooled cat auc 0.784150
+pooled hgb auc 0.774678
+pooled lin auc 0.766736
+Final Validation Score: 0.787961
+Step 3: Seven-model rank ensemble on all tables and native categorical handling
+Final Validation Score: 0.786296
+Final Validation Score: 0.786650
+Step 4: Recency and category-count features with fail-safe fitting
+pooled xgb auc 0.777221
+pooled xgb2 auc 0.785079
+pooled lgb auc 0.777678
+pooled lgb2 auc 0.773084
+pooled cat auc 0.782576
+pooled hgb auc 0.775253
+pooled lin auc 0.766237
+Final Validation Score: 0.787113
+Step 5: From a single XGBoost to a three-model GBM ensemble
+fold 0 auc 0.772331
+fold 1 auc 0.757491
+fold 2 auc 0.781664
+fold 3 auc 0.758235
+fold 4 auc 0.778722
+Final Validation Score: 0.769606
+fold 0 auc xgb 0.772331 lgb 0.768579 cat 0.770691 ens 0.776619
+fold 1 auc xgb 0.757491 lgb 0.757895 cat 0.760332 ens 0.764355
+fold 2 auc xgb 0.781664 lgb 0.781078 cat 0.783475 ens 0.787995
+fold 3 auc xgb 0.758235 lgb 0.758894 cat 0.758353 ens 0.764038
+fold 4 auc xgb 0.778722 lgb 0.777936 cat 0.782801 ens 0.785849
+Final Validation Score: 0.775669
+Step 6: Three vs. five ensemble members
+fold 0 auc xgb 0.779296 lgb 0.772211 cat 0.778308
+fold 1 auc xgb 0.765784 lgb 0.765956 cat 0.767008
+fold 2 auc xgb 0.789098 lgb 0.786932 cat 0.795721
+fold 3 auc xgb 0.761003 lgb 0.762621 cat 0.761320
+fold 4 auc xgb 0.783373 lgb 0.783339 cat 0.789440
+Final Validation Score: 0.781620
+fold 0 auc xgb 0.779296 lgb 0.772211 cat 0.778308 hgb 0.768652 lin 0.767707
+fold 1 auc xgb 0.765784 lgb 0.765956 cat 0.767008 hgb 0.760592 lin 0.757504
+fold 2 auc xgb 0.789098 lgb 0.786932 cat 0.795721 hgb 0.784541 lin 0.781097
+fold 3 auc xgb 0.761003 lgb 0.762621 cat 0.761320 hgb 0.761314 lin 0.759193
+fold 4 auc xgb 0.783373 lgb 0.783339 cat 0.789440 hgb 0.779066 lin 0.775503
+Final Validation Score: 0.783639
+Step 7: PyTorch MLP on all-table features
+fold 0: auc = 0.696428 (net input dim 347)
+fold 1: auc = 0.704696 (net input dim 348)
+fold 2: auc = 0.716768 (net input dim 345)
+fold 3: auc = 0.714493 (net input dim 348)
+fold 4: auc = 0.722980 (net input dim 348)
+Final Validation Score: 0.711106
+Step 8: Single LightGBM on all seven tables
+fold 0: AUC=0.767884 
+fold 1: AUC=0.753507 
+fold 2: AUC=0.781501 
+fold 3: AUC=0.763693 
+fold 4: AUC=0.775898 
+Final Validation Score: 0.768314
+Step 9: Nystroem RBF features with logistic regression
+fold 1: auc = 0.74221 (3.1s)
+fold 2: auc = 0.72543 (2.9s)
+fold 3: auc = 0.74719 (3.1s)
+fold 4: auc = 0.72279 (2.8s)
+fold 5: auc = 0.74644 (2.8s)
+Final Validation Score: 0.736778
+Step 10: Four-model rank ensemble with loan-level profiles
+pooled lgb auc 0.777124
+pooled hgb auc 0.777723
+pooled lin auc 0.765482
+pooled cat auc 0.779218
+Final Validation Score: 0.786348
+Step 11: Scikit-learn gradient boosting on 7-table features
+fold 1 AUC = 0.772439 (32s)
+fold 2 AUC = 0.758460 (56s)
+fold 3 AUC = 0.782555 (81s)
+fold 4 AUC = 0.752663 (106s)
+fold 5 AUC = 0.780546 (130s)
+Final Validation Score: 0.769211
+Step 12: Delinquency streak features on a learned-weight ensemble
+pooled xgb auc 0.777221
+pooled xgb2 auc 0.785079
+pooled lgb auc 0.777678
+pooled lgb2 auc 0.773084
+pooled cat auc 0.782576
+pooled hgb auc 0.775253
+pooled lin auc 0.766237
+Final Validation Score: 0.787294
+pooled xgb auc 0.777700
+pooled xgb2 auc 0.785370
+pooled lgb auc 0.777374
+pooled lgb2 auc 0.773489
+pooled cat auc 0.782169
+pooled hgb auc 0.776651
+pooled lin auc 0.765524
+Final Validation Score: 0.787463
+------------------------------------------------------------
+Ranking by pooled out-of-fold ROC AUC (higher is better)
+ 1  pipeline_2_3  0.787961
+ 2  pipeline_12_2  0.787463
+ 3  pipeline_2_2  0.787385
+ 4  pipeline_12_1  0.787294
+ 5  pipeline_4_1  0.787113
+ 6  pipeline_2_1  0.787016
+ 7  pipeline_3_2  0.786650
+ 8  pipeline_10_1  0.786348
+ 9  pipeline_3_1  0.786296
+10  pipeline_6_2  0.783639
+11  pipeline_6_1  0.781620
+12  pipeline_5_2  0.775669
+13  pipeline_1_4  0.770438
+14  pipeline_5_1  0.769606
+15  pipeline_11_1  0.769211
+16  pipeline_8_1  0.768314
+17  pipeline_1_3  0.766547
+18  pipeline_1_2  0.760208
+19  pipeline_1_1  0.753395
+20  pipeline_9_1  0.736778
+21  pipeline_7_1  0.711106
