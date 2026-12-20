@@ -32,6 +32,21 @@ def _identical(a, b):
     return frames_identical(a, b)
 
 
+@pytest.mark.parametrize("fraction", [0.001, 0.2, 0.95])
+def test_sorted_parquet_sample_matches_numpy_across_row_groups(tmp_path, fraction):
+    path = tmp_path / "cards.parquet"
+    frame = _frame(n=701)
+    frame.to_parquet(path, row_group_size=47, index=False)
+    full = pd.read_parquet(path)
+    positions = np.sort(np.random.default_rng(42).choice(
+        len(full), size=round(len(full) * fraction), replace=False))
+    expected = full.iloc[positions].reset_index(drop=True)
+    actual = helpers.read_parquet_sample(
+        path, sample={"frac": fraction, "random_state": 42}, _ignore_index=True, _sorted=True,
+    )
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+
+
 @pytest.mark.parametrize("sample", [{"frac": 0.2, "random_state": 42}, {"n": 777, "random_state": 7},
                                     {"frac": 0.5, "random_state": 0}])
 @pytest.mark.parametrize("stored_index", [False, True])

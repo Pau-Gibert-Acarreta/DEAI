@@ -96,21 +96,22 @@ def _fused_read_sample(path, kwargs, sample, reader, select, ignore_index, sorte
         else:
             positions = _sample_positions(table.num_rows, sample.get("n"), sample.get("frac"),
                                           sample.get("random_state"))
-        result = _null_consistent(_take_chunked(table, positions).to_pandas(), table)
+        result = _null_consistent(_take_chunked(table, positions, sorted_positions=sorted_choice).to_pandas(), table)
     except Exception:  # noqa: BLE001 - e.g. Arrow offset overflow on huge string columns
         STATS["read_parquet_sample.fallback"] += 1
         return select(reader(path, **kwargs))
-    result.index = pd.Index(positions.astype("int64"))
     if ignore_index:
         result.index = pd.RangeIndex(len(result))
     elif meta:  # RangeIndex metadata: pandas would have used start/step labels
         rng = meta[0]
         result.index = pd.Index(rng["start"] + positions.astype("int64") * rng["step"], name=rng.get("name"))
+    else:
+        result.index = pd.Index(positions.astype("int64"))
     STATS["read_parquet_sample.fast"] += 1
     return result
 
 
-def _take_chunked(table, positions):
+def _take_chunked(table, positions, *, sorted_positions=False):
     """``table.take(positions)`` without concatenating the full table first.
 
     Arrow's take on a chunked table concatenates all chunks, which overflows 32-bit string offsets
@@ -119,8 +120,8 @@ def _take_chunked(table, positions):
     import numpy as np
     import pyarrow as pa
 
-    order = np.argsort(positions, kind="stable")
-    sorted_pos = positions[order]
+    order = None if sorted_positions else np.argsort(positions, kind="stable")
+    sorted_pos = positions if order is None else positions[order]
     pieces, start = [], 0
     for batch in table.to_batches():
         end = start + batch.num_rows
@@ -129,6 +130,8 @@ def _take_chunked(table, positions):
             pieces.append(batch.take(pa.array(sorted_pos[lo:hi] - start)))
         start = end
     picked = pa.Table.from_batches(pieces, schema=table.schema) if pieces else table.slice(0, 0)
+    if order is None:
+        return picked
     inverse = np.empty_like(order)
     inverse[order] = np.arange(len(order))
     return picked.take(pa.array(inverse))
