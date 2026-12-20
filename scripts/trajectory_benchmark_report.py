@@ -7,6 +7,25 @@ import os
 from pathlib import Path
 
 
+def comparison_note(summary):
+    """Describe the next benchmark from the observed outcome and counters."""
+    if summary["failed"] or summary.get("score_parity") is False:
+        return "Resolve failed runs or score differences before comparing timings."
+    speedup = summary.get("speedup")
+    if summary.get("score_parity") is not True or speedup is None:
+        return ""
+    if summary.get("rollbacks"):
+        return "Inspect rolled-back variants before attributing the runtime change."
+    if speedup > 1:
+        return ""
+    dag = summary.get("dag")
+    if dag is None:
+        return "Profile the slowest pipelines and compare each enabled optimizer separately."
+    if dag.get("cache_hits") == 0:
+        return "Test the same optimizer without DAG caching and check whether any shared node is worth storing."
+    return "Compare against the same optimizer without DAG reuse, then inspect cache write and reload costs."
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -30,7 +49,8 @@ def main():
                 graph_href = escape(os.path.relpath(graph.resolve(), output.parent), quote=True)
                 graph_link = f' · <a href="{graph_href}">DAG</a>'
             seconds = summary["total_wall_s"]
-            speedup = summary.get("speedup") if not summary["failed"] else None
+            speedup = (summary.get("speedup") if not summary["failed"]
+                       and summary.get("score_parity") is True else None)
             parity = summary.get("score_parity")
             parity_label = {True: "Passed", False: "Failed", None: "Baseline or pending comparison"}
             rules = ", ".join(f"{key} × {count}" for key, count in sorted(summary.get("rules_applied", {}).items()))
@@ -40,14 +60,14 @@ def main():
             rows.append((seconds, label, href, graph_link, summary["pipelines"], summary["failed"],
                          f"{speedup:.2f}×" if speedup is not None else "—",
                          parity_label.get(parity, str(parity)), summary.get("rollbacks", "—"),
-                         hits, reads_skipped, escape(rules)))
+                         hits, reads_skipped, escape(rules), escape(comparison_note(summary))))
     maximum = max((row[0] for row in rows), default=1) or 1
     body = "".join(
         f'<tr><td><a href="{href}">{label}</a>{graph}</td>'
         f'<td><div class="bar" style="width:{100 * seconds / maximum:.2f}%"></div>{seconds:.1f} s</td>'
         f'<td>{count - failed}/{count}</td><td>{speedup}</td><td>{parity}</td>'
-        f'<td>{rollbacks}</td><td>{hits}</td><td>{skipped}</td><td>{rules}</td></tr>'
-        for seconds, label, href, graph, count, failed, speedup, parity, rollbacks, hits, skipped, rules in rows
+        f'<td>{rollbacks}</td><td>{hits}</td><td>{skipped}</td><td>{rules}</td><td>{note}</td></tr>'
+        for seconds, label, href, graph, count, failed, speedup, parity, rollbacks, hits, skipped, rules, note in rows
     )
     links = {
         "queue.log": "Local queue log",
@@ -72,7 +92,7 @@ a {{color: #155e85}}
 <p>Wall time and score parity from completed runs. The page refreshes every 30 seconds.</p>
 <nav>{available_links}</nav>
 <table><thead><tr><th>Run</th><th>Wall time</th><th>Pipelines passed</th><th>Speedup</th>
-<th>Score parity</th><th>Rollbacks</th><th>DAG hits</th><th>Reads skipped</th><th>Rules applied</th></tr></thead><tbody>{body}</tbody></table>
+<th>Score parity</th><th>Rollbacks</th><th>DAG hits</th><th>Reads skipped</th><th>Rules applied</th><th>Follow-up</th></tr></thead><tbody>{body}</tbody></table>
 </html>
 """)
     temporary.replace(output)
